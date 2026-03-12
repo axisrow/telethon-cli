@@ -22,7 +22,7 @@ def import_dotted_path(path, *, project_only=False):
         try:
             module = importlib.import_module(module_name)
         except ModuleNotFoundError as exc:
-            if exc.name != module_name:
+            if exc.name != module_name and not module_name.startswith(exc.name + "."):
                 raise CLIError("Failed to import '{}': {}".format(module_name, exc)) from exc
             continue
         except Exception as exc:

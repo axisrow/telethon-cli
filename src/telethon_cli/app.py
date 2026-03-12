@@ -6,8 +6,18 @@ from .config import add_client_arguments
 from .errors import CLIError
 from .registry import discover_project_callables, discover_public_commands
 from .resolver import import_dotted_path
-from .runtime import run_project_call, run_public_command
+from .runtime import login, logout, run_project_call, run_public_command
 from .serialization import parse_cli_value, parse_json_input, render_output
+from .settings import (
+    DEVELOPER_MODE_CONFIRMATION,
+    DEVELOPER_MODE_WARNING,
+    ProjectSettings,
+    ensure_developer_mode_enabled,
+    find_project_root,
+    get_settings_path,
+    load_project_settings,
+    save_project_settings,
+)
 
 
 MISSING = object()
@@ -22,11 +32,24 @@ def _add_output_argument(parser):
     )
 
 
-def _add_json_arguments(parser, prefix=""):
-    parser.add_argument("--{}args-json".format(prefix), dest="{}args_json".format(prefix))
-    parser.add_argument("--{}args-file".format(prefix), dest="{}args_file".format(prefix))
-    parser.add_argument("--{}kwargs-json".format(prefix), dest="{}kwargs_json".format(prefix))
-    parser.add_argument("--{}kwargs-file".format(prefix), dest="{}kwargs_file".format(prefix))
+def _add_json_arguments(parser, flag_prefix="", dest_prefix=None):
+    dest_prefix = flag_prefix if dest_prefix is None else dest_prefix
+    parser.add_argument(
+        "--{}args-json".format(flag_prefix),
+        dest="{}args_json".format(dest_prefix),
+    )
+    parser.add_argument(
+        "--{}args-file".format(flag_prefix),
+        dest="{}args_file".format(dest_prefix),
+    )
+    parser.add_argument(
+        "--{}kwargs-json".format(flag_prefix),
+        dest="{}kwargs_json".format(dest_prefix),
+    )
+    parser.add_argument(
+        "--{}kwargs-file".format(flag_prefix),
+        dest="{}kwargs_file".format(dest_prefix),
+    )
 
 
 def _load_call_arguments(namespace, prefix=""):
@@ -74,6 +97,7 @@ def _handle_public_command(namespace):
 
 
 def _handle_call(namespace):
+    ensure_developer_mode_enabled("call")
     target = import_dotted_path(namespace.target, project_only=True)
     args, kwargs = _load_call_arguments(namespace)
     init_args, init_kwargs = _load_call_arguments(namespace, prefix="init_")
@@ -101,17 +125,77 @@ def _handle_registry_public(_namespace):
     ]
 
 
+def _handle_auth_login(namespace):
+    return login(namespace)
+
+
+def _handle_auth_logout(namespace):
+    return logout(namespace)
+
+
+def _project_settings_payload(settings):
+    return {
+        "project_root": str(find_project_root()),
+        "settings_path": str(get_settings_path()),
+        "developer_mode": settings.developer_mode,
+    }
+
+
+def _confirm_developer_mode_enable(namespace):
+    if namespace.accept_dangerous_features:
+        return
+
+    if not sys.stdin.isatty():
+        raise CLIError(
+            "Enabling developer mode requires explicit confirmation with "
+            "--accept-dangerous-features. {}".format(DEVELOPER_MODE_WARNING)
+        )
+
+    print(DEVELOPER_MODE_WARNING, file=sys.stderr)
+    print(
+        "Type '{}' to continue: ".format(DEVELOPER_MODE_CONFIRMATION),
+        file=sys.stderr,
+        end="",
+    )
+    response = sys.stdin.readline().strip()
+    if response != DEVELOPER_MODE_CONFIRMATION:
+        raise CLIError("Developer mode was not enabled")
+
+
+def _handle_settings_show(_namespace):
+    return _project_settings_payload(load_project_settings())
+
+
+def _handle_settings_developer_mode(namespace):
+    current = load_project_settings()
+    if namespace.enable and current.developer_mode:
+        return _project_settings_payload(current)
+
+    if namespace.enable:
+        _confirm_developer_mode_enable(namespace)
+        settings = ProjectSettings(developer_mode=True)
+    else:
+        settings = ProjectSettings(developer_mode=False)
+
+    save_project_settings(settings)
+    return _project_settings_payload(settings)
+
+
 def _handle_registry_project(namespace):
+    ensure_developer_mode_enabled("registry project")
     records = discover_project_callables()
     if namespace.prefix:
         records = [record for record in records if record.dotted_path.startswith(namespace.prefix)]
-    return [
-        {
+    output = []
+    for record in records:
+        item = {
             "path": record.dotted_path,
             "kind": record.kind,
         }
-        for record in records
-    ]
+        if record.method_name:
+            item["method"] = record.method_name
+        output.append(item)
+    return output
 
 
 def build_parser():
@@ -163,7 +247,7 @@ def build_parser():
     add_client_arguments(call_parser)
     _add_output_argument(call_parser)
     _add_json_arguments(call_parser)
-    _add_json_arguments(call_parser, prefix="init_")
+    _add_json_arguments(call_parser, flag_prefix="init-", dest_prefix="init_")
     call_parser.set_defaults(handler=_handle_call)
 
     registry_parser = subparsers.add_parser("registry", help="Inspect discovered CLI coverage")
@@ -178,6 +262,38 @@ def build_parser():
     _add_output_argument(project_parser)
     project_parser.add_argument("--prefix", help="Filter dotted paths by prefix")
     project_parser.set_defaults(handler=_handle_registry_project)
+
+    login_parser = subparsers.add_parser("login", help="Create or refresh a Telegram session")
+    add_client_arguments(login_parser)
+    _add_output_argument(login_parser)
+    login_parser.set_defaults(handler=_handle_auth_login)
+
+    logout_parser = subparsers.add_parser("logout", help="Log out and remove the saved Telegram session")
+    add_client_arguments(logout_parser)
+    _add_output_argument(logout_parser)
+    logout_parser.set_defaults(handler=_handle_auth_logout)
+
+    settings_parser = subparsers.add_parser("settings", help="Manage project settings")
+    settings_subparsers = settings_parser.add_subparsers(dest="settings_command")
+
+    settings_show_parser = settings_subparsers.add_parser("show", help="Show project settings")
+    _add_output_argument(settings_show_parser)
+    settings_show_parser.set_defaults(handler=_handle_settings_show)
+
+    developer_mode_parser = settings_subparsers.add_parser(
+        "developer-mode",
+        help="Enable or disable project-wide developer mode",
+    )
+    _add_output_argument(developer_mode_parser)
+    action_group = developer_mode_parser.add_mutually_exclusive_group(required=True)
+    action_group.add_argument("--enable", action="store_true", help="Enable developer mode")
+    action_group.add_argument("--disable", action="store_true", help="Disable developer mode")
+    developer_mode_parser.add_argument(
+        "--accept-dangerous-features",
+        action="store_true",
+        help="Confirm that you understand developer mode enables dangerous features",
+    )
+    developer_mode_parser.set_defaults(handler=_handle_settings_developer_mode)
 
     return parser
 

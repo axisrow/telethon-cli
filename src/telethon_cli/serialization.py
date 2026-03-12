@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .errors import CLIError
 from .resolver import import_dotted_path
+from .settings import ensure_developer_mode_enabled
 
 try:
     from telethon.tl.tlobject import TLObject
@@ -41,8 +42,10 @@ def materialize_payload(value):
 
     if isinstance(value, dict):
         if set(value) == {"$ref"}:
+            ensure_developer_mode_enabled("JSON $ref materialization")
             return import_dotted_path(value["$ref"], project_only=False)
         if set(value) == {"$call"}:
+            ensure_developer_mode_enabled("JSON $call materialization")
             return _call_from_spec(value["$call"])
         return {key: materialize_payload(item) for key, item in value.items()}
 
@@ -55,7 +58,13 @@ def parse_json_input(text=None, file_path=None, *, default):
     if text is None and file_path is None:
         return default
 
-    raw = Path(file_path).read_text(encoding="utf-8") if file_path else text
+    if file_path:
+        try:
+            raw = Path(file_path).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CLIError("Unable to read JSON file '{}': {}".format(file_path, exc)) from exc
+    else:
+        raw = text
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:

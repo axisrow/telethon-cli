@@ -1,5 +1,6 @@
 import ast
 import importlib
+import importlib.util
 import inspect
 from dataclasses import dataclass
 from functools import lru_cache
@@ -36,6 +37,7 @@ class PublicCommand:
 class CallableRecord:
     dotted_path: str
     kind: str
+    method_name: str = None
 
 
 def _summary(obj):
@@ -90,6 +92,8 @@ def _module_name(package_name, package_dir, file_path):
 def discover_project_callables():
     records = []
     for package_name in ("telethon", "telethon_generator"):
+        if importlib.util.find_spec(package_name) is None:
+            continue
         package_dir = _package_dir(package_name)
         for file_path in sorted(package_dir.rglob("*.py")):
             tree = ast.parse(file_path.read_text(encoding="utf-8"))
@@ -101,10 +105,15 @@ def discover_project_callables():
                         kind="function",
                     ))
                 elif isinstance(node, ast.ClassDef):
+                    records.append(CallableRecord(
+                        dotted_path="{}.{}".format(module_name, node.name),
+                        kind="class",
+                    ))
                     for child in node.body:
                         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             records.append(CallableRecord(
-                                dotted_path="{}.{}.{}".format(module_name, node.name, child.name),
+                                dotted_path="{}.{}".format(module_name, node.name),
                                 kind="method",
+                                method_name=child.name,
                             ))
     return tuple(records)
