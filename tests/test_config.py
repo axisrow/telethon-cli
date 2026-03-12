@@ -1,11 +1,21 @@
 import argparse
 import inspect
-from pathlib import Path
 
 import pytest
 
 from telethon_cli import app
-from telethon_cli.config import ClientConfig, load_client_config
+from telethon_cli.config import (
+    ClientConfig,
+    ENV_API_HASH,
+    ENV_API_ID,
+    ENV_PASSWORD,
+    ENV_SESSION,
+    LEGACY_ENV_API_HASH,
+    LEGACY_ENV_API_ID,
+    LEGACY_ENV_PASSWORD,
+    LEGACY_ENV_SESSION,
+    load_client_config,
+)
 from telethon_cli.errors import CLIError
 from telethon_cli.registry import PublicCommand
 
@@ -26,14 +36,33 @@ def _write_dotenv(path, lines):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def test_load_client_config_reads_values_from_environment(monkeypatch, tmp_path):
+def test_load_client_config_reads_canonical_values_from_environment(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
     config = load_client_config(
         _namespace(),
         environ={
-            "TELETHON_API_ID": "100",
-            "TELETHON_API_HASH": "hash",
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+        },
+    )
+
+    assert config == ClientConfig(
+        api_id=100,
+        api_hash="hash",
+        session=str(tmp_path / ".telethon-cli" / "session"),
+        password=None,
+    )
+
+
+def test_load_client_config_reads_legacy_values_from_environment(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(
+        _namespace(),
+        environ={
+            LEGACY_ENV_API_ID: "100",
+            LEGACY_ENV_API_HASH: "hash",
         },
     )
 
@@ -51,8 +80,8 @@ def test_load_client_config_reads_values_from_explicit_env_file(monkeypatch, tmp
     _write_dotenv(
         env_file,
         [
-            "TELETHON_API_ID=100",
-            "TELETHON_API_HASH='hash value'",
+            f"{ENV_API_ID}=100",
+            f"{ENV_API_HASH}='hash value'",
         ],
     )
 
@@ -72,10 +101,10 @@ def test_cli_flags_override_environment_and_dotenv(monkeypatch, tmp_path):
     _write_dotenv(
         env_file,
         [
-            "TELETHON_API_ID=100",
-            "TELETHON_API_HASH=dotenv-hash",
-            "TELETHON_SESSION=dotenv-session",
-            "TELETHON_PASSWORD=dotenv-password",
+            f"{ENV_API_ID}=100",
+            f"{ENV_API_HASH}=dotenv-hash",
+            f"{ENV_SESSION}=dotenv-session",
+            f"{ENV_PASSWORD}=dotenv-password",
         ],
     )
 
@@ -97,16 +126,16 @@ def test_matching_environment_and_dotenv_do_not_raise(monkeypatch, tmp_path):
     _write_dotenv(
         tmp_path / ".env",
         [
-            "TELETHON_API_ID=100",
-            "TELETHON_API_HASH=hash",
+            f"{ENV_API_ID}=100",
+            f"{ENV_API_HASH}=hash",
         ],
     )
 
     config = load_client_config(
         _namespace(),
         environ={
-            "TELETHON_API_ID": "100",
-            "TELETHON_API_HASH": "hash",
+            LEGACY_ENV_API_ID: "100",
+            LEGACY_ENV_API_HASH: "hash",
         },
     )
 
@@ -123,19 +152,59 @@ def test_conflicting_environment_and_dotenv_raise(monkeypatch, tmp_path):
     _write_dotenv(
         tmp_path / ".env",
         [
-            "TELETHON_API_ID=100",
-            "TELETHON_API_HASH=dotenv-hash",
-            "TELETHON_SESSION=dotenv-session",
+            f"{LEGACY_ENV_API_ID}=100",
+            f"{LEGACY_ENV_API_HASH}=dotenv-hash",
+            f"{LEGACY_ENV_SESSION}=dotenv-session",
         ],
     )
 
-    with pytest.raises(CLIError, match="TELETHON_API_HASH"):
+    with pytest.raises(CLIError, match=ENV_API_HASH):
         load_client_config(
             _namespace(),
             environ={
-                "TELETHON_API_ID": "100",
-                "TELETHON_API_HASH": "env-hash",
-                "TELETHON_SESSION": "dotenv-session",
+                ENV_API_ID: "100",
+                ENV_API_HASH: "env-hash",
+                ENV_SESSION: "dotenv-session",
+            },
+        )
+
+
+def test_matching_canonical_and_legacy_values_in_environment_do_not_raise(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(
+        _namespace(),
+        environ={
+            ENV_API_ID: "100",
+            LEGACY_ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+            LEGACY_ENV_API_HASH: "hash",
+            ENV_SESSION: "session-path",
+            LEGACY_ENV_SESSION: "session-path",
+            ENV_PASSWORD: "secret",
+            LEGACY_ENV_PASSWORD: "secret",
+        },
+    )
+
+    assert config == ClientConfig(
+        api_id=100,
+        api_hash="hash",
+        session="session-path",
+        password="secret",
+    )
+
+
+def test_conflicting_canonical_and_legacy_values_in_environment_raise(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match=ENV_API_HASH):
+        load_client_config(
+            _namespace(),
+            environ={
+                ENV_API_ID: "100",
+                LEGACY_ENV_API_ID: "100",
+                ENV_API_HASH: "canonical-hash",
+                LEGACY_ENV_API_HASH: "legacy-hash",
             },
         )
 
@@ -145,8 +214,8 @@ def test_autoloads_dotenv_from_current_working_directory(monkeypatch, tmp_path):
     _write_dotenv(
         tmp_path / ".env",
         [
-            "TELETHON_API_ID=100",
-            "TELETHON_API_HASH=hash",
+            f"{ENV_API_ID}=100",
+            f"{ENV_API_HASH}=hash",
         ],
     )
 
@@ -167,8 +236,8 @@ def test_autoloads_dotenv_from_project_root_when_cwd_has_none(monkeypatch, tmp_p
     _write_dotenv(
         project_root / ".env",
         [
-            "TELETHON_API_ID=100",
-            "TELETHON_API_HASH=hash",
+            f"{ENV_API_ID}=100",
+            f"{ENV_API_HASH}=hash",
         ],
     )
     nested = project_root / "nested"
@@ -190,12 +259,12 @@ def test_invalid_api_id_from_dotenv_raises(monkeypatch, tmp_path):
     _write_dotenv(
         tmp_path / ".env",
         [
-            "TELETHON_API_ID=abc",
-            "TELETHON_API_HASH=hash",
+            f"{ENV_API_ID}=abc",
+            f"{ENV_API_HASH}=hash",
         ],
     )
 
-    with pytest.raises(CLIError, match="TELETHON_API_ID must be an integer"):
+    with pytest.raises(CLIError, match="{} must be an integer".format(ENV_API_ID)):
         load_client_config(_namespace(), environ={})
 
 
@@ -205,8 +274,8 @@ def test_explicit_session_overrides_default(monkeypatch, tmp_path):
     config = load_client_config(
         _namespace(session="custom-session"),
         environ={
-            "TELETHON_API_ID": "100",
-            "TELETHON_API_HASH": "hash",
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
         },
     )
 
@@ -219,13 +288,30 @@ def test_env_session_overrides_default(monkeypatch, tmp_path):
     config = load_client_config(
         _namespace(),
         environ={
-            "TELETHON_API_ID": "100",
-            "TELETHON_API_HASH": "hash",
-            "TELETHON_SESSION": "env-session",
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+            ENV_SESSION: "env-session",
         },
     )
 
     assert config.session == "env-session"
+
+
+def test_legacy_session_and_password_aliases_still_work(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(
+        _namespace(),
+        environ={
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+            LEGACY_ENV_SESSION: "legacy-session",
+            LEGACY_ENV_PASSWORD: "secret",
+        },
+    )
+
+    assert config.session == "legacy-session"
+    assert config.password == "secret"
 
 
 def test_password_can_come_from_environment(monkeypatch, tmp_path):
@@ -234,9 +320,9 @@ def test_password_can_come_from_environment(monkeypatch, tmp_path):
     config = load_client_config(
         _namespace(),
         environ={
-            "TELETHON_API_ID": "100",
-            "TELETHON_API_HASH": "hash",
-            "TELETHON_PASSWORD": "secret",
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+            ENV_PASSWORD: "secret",
         },
     )
 

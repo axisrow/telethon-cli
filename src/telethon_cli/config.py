@@ -7,11 +7,25 @@ from .errors import CLIError
 from .settings import find_project_root
 
 
-ENV_API_ID = "TELETHON_API_ID"
-ENV_API_HASH = "TELETHON_API_HASH"
-ENV_SESSION = "TELETHON_SESSION"
-ENV_PASSWORD = "TELETHON_PASSWORD"
-SUPPORTED_ENV_KEYS = (ENV_API_ID, ENV_API_HASH, ENV_SESSION, ENV_PASSWORD)
+ENV_API_ID = "TG_API_ID"
+ENV_API_HASH = "TG_API_HASH"
+ENV_SESSION = "TG_SESSION"
+ENV_PASSWORD = "TG_PASSWORD"
+LEGACY_ENV_API_ID = "TELETHON_API_ID"
+LEGACY_ENV_API_HASH = "TELETHON_API_HASH"
+LEGACY_ENV_SESSION = "TELETHON_SESSION"
+LEGACY_ENV_PASSWORD = "TELETHON_PASSWORD"
+ENV_KEY_ALIASES = {
+    ENV_API_ID: (ENV_API_ID, LEGACY_ENV_API_ID),
+    ENV_API_HASH: (ENV_API_HASH, LEGACY_ENV_API_HASH),
+    ENV_SESSION: (ENV_SESSION, LEGACY_ENV_SESSION),
+    ENV_PASSWORD: (ENV_PASSWORD, LEGACY_ENV_PASSWORD),
+}
+SUPPORTED_ENV_KEYS = tuple(
+    key
+    for aliases in ENV_KEY_ALIASES.values()
+    for key in aliases
+)
 DEFAULT_ENV_FILE_NAME = ".env"
 DEFAULT_SESSION_DIR_NAME = ".telethon-cli"
 DEFAULT_SESSION_FILE_NAME = "session"
@@ -113,6 +127,33 @@ def _load_dotenv_file(path):
     return values
 
 
+def _canonicalize_environment(values, source_name):
+    canonical = {}
+    conflicts = []
+
+    for canonical_key, aliases in ENV_KEY_ALIASES.items():
+        present = [(key, values[key]) for key in aliases if key in values]
+        if not present:
+            continue
+
+        selected_key, selected_value = present[0]
+        for key, value in present[1:]:
+            if value != selected_value:
+                conflicts.append(
+                    "{} ({}: {} vs {})".format(canonical_key, source_name, selected_key, key)
+                )
+                break
+        else:
+            canonical[canonical_key] = selected_value
+
+    if conflicts:
+        raise CLIError(
+            "Conflicting Telethon client config values: {}".format(", ".join(conflicts))
+        )
+
+    return canonical
+
+
 def _resolve_env_file(namespace):
     explicit_path = getattr(namespace, "env_file", None)
     if explicit_path:
@@ -167,9 +208,11 @@ def _default_session_path(start_path=None):
 
 def load_client_config(namespace, environ=None):
     environ = os.environ if environ is None else environ
+    environ = _canonicalize_environment(environ, "environment")
     dotenv_path = _resolve_env_file(namespace)
     if dotenv_path is not None:
-        environ = _merge_environment(environ, _load_dotenv_file(dotenv_path), dotenv_path)
+        dotenv_values = _canonicalize_environment(_load_dotenv_file(dotenv_path), dotenv_path)
+        environ = _merge_environment(environ, dotenv_values, dotenv_path)
 
     api_id = namespace.api_id if getattr(namespace, "api_id", None) is not None else environ.get(ENV_API_ID)
     api_hash = namespace.api_hash if getattr(namespace, "api_hash", None) is not None else environ.get(ENV_API_HASH)

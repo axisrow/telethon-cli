@@ -4,7 +4,7 @@
 
 - a stable command tree for the public `TelegramClient` API;
 - a generic dispatcher for internal `telethon` and `telethon_generator` callables;
-- env-first client configuration through `TELETHON_API_ID` and `TELETHON_API_HASH`,
+- env-first client configuration through `TG_API_ID` and `TG_API_HASH`,
   with optional session overrides.
 
 ## Installation
@@ -25,17 +25,21 @@ Set the required Telethon credentials before running commands. You can export
 them directly in the shell:
 
 ```bash
-export TELETHON_API_ID=...
-export TELETHON_API_HASH=...
+export TG_API_ID=...
+export TG_API_HASH=...
 ```
 
 You can also keep them in a `.env` file in the current working directory or at
 the project root:
 
 ```dotenv
-TELETHON_API_ID=...
-TELETHON_API_HASH=...
+TG_API_ID=...
+TG_API_HASH=...
 ```
+
+Legacy `TELETHON_API_ID`, `TELETHON_API_HASH`, `TELETHON_SESSION`, and
+`TELETHON_PASSWORD` are still accepted as compatibility aliases. When both
+namespaces are present, `telethon-cli` requires the values to match.
 
 On first login, `telethon-cli` can create and store a Telethon session in the
 project automatically. You can create it explicitly:

@@ -6,7 +6,7 @@ This repository is a small `src`-layout Python package. Core code lives in `src/
 ## Build, Test, and Development Commands
 - `python -m pip install -e .` installs the package in editable mode for local development.
 - `python -m telethon_cli registry public --output json` exercises the CLI without requiring a shell-installed entry point.
-- `telethon-cli users get-me --output json` is the main runtime smoke test once `TELETHON_API_ID`, `TELETHON_API_HASH`, and `TELETHON_SESSION` are set.
+- `telethon-cli users get-me --output json` is the main runtime smoke test once `TG_API_ID`, `TG_API_HASH`, and `TG_SESSION` are set.
 - `python -m build` creates source and wheel distributions in `dist/`.
 - `python -m pytest` should be the default test command once tests are added locally.
 
@@ -20,4 +20,4 @@ Use `pytest` and place tests in `tests/test_<module>.py`, mirroring `src/teletho
 The current history uses short, imperative subjects such as `Initial import of telethon-cli`. Keep commits focused and use the same style. Pull requests should describe behavior changes, list verification steps, and include example CLI commands when output or arguments change.
 
 ## Security & Configuration Tips
-Never commit Telegram credentials or session files. Use `TELETHON_API_ID`, `TELETHON_API_HASH`, and `TELETHON_SESSION` from the environment, and scrub command examples before sharing logs in issues or reviews.
+Never commit Telegram credentials or session files. Use `TG_API_ID`, `TG_API_HASH`, and `TG_SESSION` from the environment, and scrub command examples before sharing logs in issues or reviews. Legacy `TELETHON_*` names remain compatibility aliases only.
