@@ -9,7 +9,13 @@
 
 ## Installation
 
-Install the package in editable mode:
+Install from PyPI:
+
+```bash
+python -m pip install telethon-cli
+```
+
+For local development, install the package in editable mode:
 
 ```bash
 python -m pip install -e .
@@ -79,6 +85,7 @@ create the session in advance with `telethon-cli login` and reuse it later.
 Smoke-test the installation:
 
 ```bash
+telethon-cli --help
 python -m telethon_cli registry public --output json
 telethon-cli users get-me --output json
 ```
@@ -99,4 +106,67 @@ telethon-cli messages send-message --entity me --message "hello"
 telethon-cli call telethon.utils.parse_phone --args-json '["+1 234 567"]'
 telethon-cli call telethon.tl.functions.help.GetConfigRequest --client-invoke --output json
 telethon-cli settings show --output json
+```
+
+## Release Process
+
+Build and validate release artifacts locally before uploading:
+
+```bash
+rm -rf dist build src/*.egg-info
+python -m pip install --upgrade build twine
+python -m build
+python -m twine check dist/*
+```
+
+Optional local smoke-test from the built wheel:
+
+```bash
+python -m pip install --force-reinstall dist/*.whl
+telethon-cli --help
+python -m telethon_cli registry public --output json
+```
+
+Upload to TestPyPI first:
+
+```bash
+python -m twine upload --repository testpypi dist/*
+```
+
+Verify installation from TestPyPI:
+
+```bash
+python -m pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple telethon-cli
+telethon-cli --help
+python -m telethon_cli registry public --output json
+```
+
+Then upload the same artifacts to PyPI:
+
+```bash
+python -m twine upload dist/*
+```
+
+When `twine` prompts for credentials, use username `__token__` and your
+`pypi-...` API token as the password. Keep PyPI tokens out of the repository
+and provide them through the environment or `twine` prompt.
+
+For every subsequent release, bump `version` in `pyproject.toml` before
+building. PyPI rejects uploads for versions that already exist.
+
+You can also keep PyPI credentials in the project-local `.env` file, because
+`.env` is gitignored in this repository. The release helper script reads `.env`
+automatically and publishes with `twine`:
+
+```dotenv
+TWINE_USERNAME=__token__
+TEST_PYPI_TOKEN=pypi-...
+PYPI_TOKEN=pypi-...
+```
+
+```bash
+chmod +x scripts/release_pypi.sh
+./scripts/release_pypi.sh testpypi
+./scripts/release_pypi.sh pypi
+./scripts/release_pypi.sh all
 ```

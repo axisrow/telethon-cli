@@ -8,13 +8,34 @@ version = "0.1.0"
 description = "Command-line interface for Telethon and Telethon internals"
 readme = "README.md"
 requires-python = ">=3.8"
-license = {text = "MIT"}
+license = "MIT"
 authors = [
     {name = "Axisrow"}
+]
+keywords = ["telegram", "telethon", "cli", "api", "automation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Communications :: Chat",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Utilities",
 ]
 dependencies = [
     "Telethon>=1"
 ]
+
+[project.urls]
+Homepage = "https://github.com/axisrow/telethon-cli"
+Repository = "https://github.com/axisrow/telethon-cli"
+Issues = "https://github.com/axisrow/telethon-cli/issues"
 
 [project.scripts]
 telethon-cli = "telethon_cli.app:main"
