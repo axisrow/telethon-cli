@@ -32,6 +32,9 @@ dependencies = [
     "Telethon>=1"
 ]
 
+[project.optional-dependencies]
+proxy = ["python-socks[asyncio]>=2"]
+
 [project.urls]
 Homepage = "https://github.com/axisrow/telethon-cli"
 Repository = "https://github.com/axisrow/telethon-cli"

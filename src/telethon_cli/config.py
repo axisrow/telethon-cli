@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shlex
+from urllib.parse import urlsplit
 
 from .errors import CLIError
 from .settings import find_project_root
@@ -11,15 +12,18 @@ ENV_API_ID = "TG_API_ID"
 ENV_API_HASH = "TG_API_HASH"
 ENV_SESSION = "TG_SESSION"
 ENV_PASSWORD = "TG_PASSWORD"
+ENV_PROXY = "TG_PROXY"
 LEGACY_ENV_API_ID = "TELETHON_API_ID"
 LEGACY_ENV_API_HASH = "TELETHON_API_HASH"
 LEGACY_ENV_SESSION = "TELETHON_SESSION"
 LEGACY_ENV_PASSWORD = "TELETHON_PASSWORD"
+LEGACY_ENV_PROXY = "TELETHON_PROXY"
 ENV_KEY_ALIASES = {
     ENV_API_ID: (ENV_API_ID, LEGACY_ENV_API_ID),
     ENV_API_HASH: (ENV_API_HASH, LEGACY_ENV_API_HASH),
     ENV_SESSION: (ENV_SESSION, LEGACY_ENV_SESSION),
     ENV_PASSWORD: (ENV_PASSWORD, LEGACY_ENV_PASSWORD),
+    ENV_PROXY: (ENV_PROXY, LEGACY_ENV_PROXY),
 }
 SUPPORTED_ENV_KEYS = tuple(
     key
@@ -29,6 +33,7 @@ SUPPORTED_ENV_KEYS = tuple(
 DEFAULT_ENV_FILE_NAME = ".env"
 DEFAULT_SESSION_DIR_NAME = ".telethon-cli"
 DEFAULT_SESSION_FILE_NAME = "session"
+PROXY_SCHEMES = ("socks5", "socks4", "http")
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,24 @@ class ClientConfig:
     api_hash: str
     session: str
     password: str = None
+    proxy: str = None
+
+
+def validate_proxy_spec(raw_value):
+    """Validates a TG_PROXY URL and returns it unchanged."""
+    split = urlsplit(raw_value)
+    if split.scheme not in PROXY_SCHEMES:
+        raise CLIError(
+            "{} must use one of the schemes {} (got {!r})".format(
+                ENV_PROXY, ", ".join(PROXY_SCHEMES), raw_value)
+        )
+    if not split.hostname:
+        raise CLIError("{} must include a proxy host: {}".format(ENV_PROXY, raw_value))
+    if split.port is None or not 1 <= split.port <= 65535:
+        raise CLIError(
+            "{} must include a port in 1..65535: {}".format(ENV_PROXY, raw_value)
+        )
+    return raw_value
 
 
 def add_client_arguments(parser):
@@ -45,10 +68,21 @@ def add_client_arguments(parser):
     parser.add_argument("--session", dest="session", help="Telethon session name or path")
     parser.add_argument("--2fa-password", dest="password", help="Telegram 2FA password")
     parser.add_argument(
+        "--proxy",
+        dest="proxy",
+        help="Proxy URL, e.g. socks5://user:pass@host:1080 (socks5/socks4/http)",
+    )
+    parser.add_argument(
         "--env-file",
         dest="env_file",
         help="Path to a dotenv file with Telethon credentials",
     )
+
+
+# Option strings owned by the client connection; a public command whose method
+# parameter would generate the same flag (e.g. set_proxy's `proxy`) loses the
+# flag but keeps the parameter reachable via --args-json/--kwargs-json.
+CLIENT_ARGUMENT_FLAGS = ("--api-id", "--api-hash", "--session", "--2fa-password", "--proxy", "--env-file")
 
 
 def _strip_inline_comment(raw_value):
@@ -218,6 +252,9 @@ def load_client_config(namespace, environ=None):
     api_hash = namespace.api_hash if getattr(namespace, "api_hash", None) is not None else environ.get(ENV_API_HASH)
     session = namespace.session if getattr(namespace, "session", None) is not None else environ.get(ENV_SESSION)
     password = namespace.password if getattr(namespace, "password", None) is not None else environ.get(ENV_PASSWORD)
+    proxy = namespace.proxy if getattr(namespace, "proxy", None) is not None else environ.get(ENV_PROXY)
+    if proxy:
+        proxy = validate_proxy_spec(proxy)
 
     missing = []
     if api_id in (None, ""):
@@ -235,4 +272,4 @@ def load_client_config(namespace, environ=None):
     if not session:
         session = str(_default_session_path())
 
-    return ClientConfig(api_id=api_id, api_hash=api_hash, session=session, password=password)
+    return ClientConfig(api_id=api_id, api_hash=api_hash, session=session, password=password, proxy=proxy)
