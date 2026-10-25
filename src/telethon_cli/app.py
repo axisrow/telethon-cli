@@ -2,7 +2,7 @@ import argparse
 import inspect
 import sys
 
-from .config import CLIENT_ARGUMENT_FLAGS, add_client_arguments
+from .config import add_client_arguments
 from .errors import CLIError
 from .registry import discover_project_callables, discover_public_commands
 from .resolver import import_dotted_path
@@ -216,18 +216,22 @@ def build_parser():
                 help=command.summary or command.name,
                 description=command.summary or command.dotted_path,
             )
-            add_client_arguments(command_parser)
+            # A method parameter that would collide with a client flag (e.g.
+            # set_proxy's `proxy`) owns the flag, as before the client flags
+            # existed; the connection itself is then configured via TG_PROXY.
+            parameter_flags = {
+                "--{}".format(param.name.replace("_", "-"))
+                for param in _iter_signature_parameters(command.signature)
+            }
+            add_client_arguments(command_parser, skip_flags=parameter_flags)
             _add_output_argument(command_parser)
             _add_json_arguments(command_parser)
 
             parameter_names = []
             for param in _iter_signature_parameters(command.signature):
-                flag = "--{}".format(param.name.replace("_", "-"))
-                if flag in CLIENT_ARGUMENT_FLAGS:
-                    continue
                 parameter_names.append(param.name)
                 command_parser.add_argument(
-                    flag,
+                    "--{}".format(param.name.replace("_", "-")),
                     dest="param_{}".format(param.name),
                     default=MISSING,
                     type=parse_cli_value,

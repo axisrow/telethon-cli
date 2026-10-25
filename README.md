@@ -52,7 +52,7 @@ TG_PROXY=socks5://user:pass@host:1080
 
 Supported schemes: `socks5`, `socks4`, `http`. DNS resolves on the proxy side
 (`rdns=True`), which is what censored networks usually need. The proxy is used
-by every command that connects (including `schema status --probe`).
+by every command that connects.
 
 The proxy support needs one extra dependency:
 

@@ -352,6 +352,27 @@ def test_create_client_passes_proxy_tuple_to_telegram_client(monkeypatch, tmp_pa
     }
 
 
+def test_create_client_decodes_percent_encoded_proxy_credentials(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    captured = {}
+
+    def make_client(session, api_id, api_hash, **kwargs):
+        captured["kwargs"] = kwargs
+        return _FakeClient(session, api_id, api_hash)
+
+    monkeypatch.setattr(runtime, "TelegramClient", make_client)
+
+    runtime.create_client(_namespace(
+        api_id=100,
+        api_hash="hash",
+        proxy="socks5://user:p%40ss@localhost:1080",
+    ))
+
+    proxy = captured["kwargs"]["proxy"]
+    assert proxy[4] == "user"
+    assert proxy[5] == "p@ss"
+
+
 def test_create_client_omits_proxy_when_unset(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     captured = {}

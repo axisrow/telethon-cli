@@ -471,6 +471,34 @@ def test_proxy_without_port_raises(monkeypatch, tmp_path):
         )
 
 
+def test_proxy_with_non_numeric_port_raises_instead_of_crashing(monkeypatch, tmp_path):
+    # urlsplit().port raises ValueError itself; it must surface as CLIError
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match="port"):
+        load_client_config(
+            _namespace(),
+            environ={
+                ENV_API_ID: "100",
+                ENV_API_HASH: "hash",
+                ENV_PROXY: "socks5://localhost:abc",
+            },
+        )
+
+
+def test_proxy_error_names_the_flag_when_it_came_from_the_flag(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match="--proxy"):
+        load_client_config(
+            _namespace(proxy="socks4a://localhost:1080"),
+            environ={
+                ENV_API_ID: "100",
+                ENV_API_HASH: "hash",
+            },
+        )
+
+
 def test_proxy_without_host_raises(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 

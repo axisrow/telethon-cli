@@ -45,44 +45,45 @@ class ClientConfig:
     proxy: str = None
 
 
-def validate_proxy_spec(raw_value):
+def validate_proxy_spec(raw_value, source=ENV_PROXY):
     """Validates a TG_PROXY URL and returns it unchanged."""
     split = urlsplit(raw_value)
     if split.scheme not in PROXY_SCHEMES:
         raise CLIError(
             "{} must use one of the schemes {} (got {!r})".format(
-                ENV_PROXY, ", ".join(PROXY_SCHEMES), raw_value)
+                source, ", ".join(PROXY_SCHEMES), raw_value)
         )
     if not split.hostname:
-        raise CLIError("{} must include a proxy host: {}".format(ENV_PROXY, raw_value))
-    if split.port is None or not 1 <= split.port <= 65535:
+        raise CLIError("{} must include a proxy host: {}".format(source, raw_value))
+    try:
+        port = split.port
+    except ValueError as exc:
         raise CLIError(
-            "{} must include a port in 1..65535: {}".format(ENV_PROXY, raw_value)
-        )
+            "{} must include a valid port in 1..65535: {}".format(source, raw_value)
+        ) from exc
+    if port is None or not 1 <= port <= 65535:
+        raise CLIError("{} must include a port in 1..65535: {}".format(source, raw_value))
     return raw_value
 
 
-def add_client_arguments(parser):
-    parser.add_argument("--api-id", dest="api_id", type=int, help="Telegram API ID")
-    parser.add_argument("--api-hash", dest="api_hash", help="Telegram API hash")
-    parser.add_argument("--session", dest="session", help="Telethon session name or path")
-    parser.add_argument("--2fa-password", dest="password", help="Telegram 2FA password")
-    parser.add_argument(
-        "--proxy",
-        dest="proxy",
-        help="Proxy URL, e.g. socks5://user:pass@host:1080 (socks5/socks4/http)",
-    )
-    parser.add_argument(
-        "--env-file",
-        dest="env_file",
-        help="Path to a dotenv file with Telethon credentials",
-    )
+_CLIENT_ARGUMENTS = (
+    ("--api-id", {"dest": "api_id", "type": int, "help": "Telegram API ID"}),
+    ("--api-hash", {"dest": "api_hash", "help": "Telegram API hash"}),
+    ("--session", {"dest": "session", "help": "Telethon session name or path"}),
+    ("--2fa-password", {"dest": "password", "help": "Telegram 2FA password"}),
+    ("--proxy", {"dest": "proxy", "help": "Proxy URL, e.g. socks5://user:pass@host:1080 (socks5/socks4/http)"}),
+    ("--env-file", {"dest": "env_file", "help": "Path to a dotenv file with Telethon credentials"}),
+)
+CLIENT_ARGUMENT_FLAGS = tuple(flag for flag, _options in _CLIENT_ARGUMENTS)
 
 
-# Option strings owned by the client connection; a public command whose method
-# parameter would generate the same flag (e.g. set_proxy's `proxy`) loses the
-# flag but keeps the parameter reachable via --args-json/--kwargs-json.
-CLIENT_ARGUMENT_FLAGS = ("--api-id", "--api-hash", "--session", "--2fa-password", "--proxy", "--env-file")
+def add_client_arguments(parser, skip_flags=()):
+    """Adds client connection arguments; flags in `skip_flags` are left to the
+    command's own method parameters (e.g. set_proxy's `proxy`)."""
+    for flag, options in _CLIENT_ARGUMENTS:
+        if flag in skip_flags:
+            continue
+        parser.add_argument(flag, **options)
 
 
 def _strip_inline_comment(raw_value):
@@ -254,7 +255,8 @@ def load_client_config(namespace, environ=None):
     password = namespace.password if getattr(namespace, "password", None) is not None else environ.get(ENV_PASSWORD)
     proxy = namespace.proxy if getattr(namespace, "proxy", None) is not None else environ.get(ENV_PROXY)
     if proxy:
-        proxy = validate_proxy_spec(proxy)
+        proxy_source = "--proxy" if getattr(namespace, "proxy", None) is not None else ENV_PROXY
+        proxy = validate_proxy_spec(proxy, source=proxy_source)
 
     missing = []
     if api_id in (None, ""):

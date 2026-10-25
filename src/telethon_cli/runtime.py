@@ -3,7 +3,7 @@ import getpass
 import inspect
 from pathlib import Path
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from telethon import TelegramClient
 
@@ -153,7 +153,11 @@ def _proxy_arg(proxy_spec):
             "would silently ignore it. Install it with: pip install 'telethon-cli[proxy]'"
         )
     split = urlsplit(proxy_spec)
-    return (split.scheme, split.hostname, split.port, True, split.username, split.password)
+    # urlsplit keeps percent-encoding in .username/.password; the proxy expects
+    # the decoded credentials ("p%40ss" must arrive as "p@ss").
+    username = unquote(split.username) if split.username else None
+    password = unquote(split.password) if split.password else None
+    return (split.scheme, split.hostname, split.port, True, username, password)
 
 
 def create_client(namespace):
