@@ -1,4 +1,5 @@
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,3 +80,51 @@ def ensure_developer_mode_enabled(feature_name, start_path=None):
         "Run `telethon-cli settings developer-mode --enable "
         "--accept-dangerous-features` after reviewing the warning.".format(feature_name)
     )
+
+
+USER_CONFIG_DIRECTORY = "telethon-cli"
+USER_CONFIG_FILE_NAME = "config.json"
+USER_CONFIG_KEYS = ("api_id", "api_hash", "session", "password", "proxy")
+
+
+def user_config_path(environ=None):
+    """User-level config file path; XDG_CONFIG_HOME and HOME come from the
+    passed environ (os.environ by default) so callers can isolate it."""
+    environ = os.environ if environ is None else environ
+    base = environ.get("XDG_CONFIG_HOME")
+    if base:
+        return Path(base) / USER_CONFIG_DIRECTORY / USER_CONFIG_FILE_NAME
+    home = environ.get("HOME") or Path.home()
+    return Path(home) / ".config" / USER_CONFIG_DIRECTORY / USER_CONFIG_FILE_NAME
+
+
+def load_user_config(environ=None):
+    """Loads the optional user config file; a missing file is not an error."""
+    path = user_config_path(environ)
+    if not path.exists():
+        return {}
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise CLIError("Unable to read user config '{}': {}".format(path, exc)) from exc
+    except json.JSONDecodeError as exc:
+        raise CLIError("Invalid user config '{}': {}".format(path, exc)) from exc
+
+    if not isinstance(payload, dict):
+        raise CLIError("User config '{}' must contain a JSON object".format(path))
+
+    values = {}
+    for key, value in payload.items():
+        if key not in USER_CONFIG_KEYS:
+            raise CLIError(
+                "Unknown key '{}' in user config '{}'; expected one of: {}".format(
+                    key, path, ", ".join(USER_CONFIG_KEYS)
+                )
+            )
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise CLIError(
+                "Key '{}' in user config '{}' must be a string or an integer".format(key, path)
+            )
+        values[key] = value
+    return values

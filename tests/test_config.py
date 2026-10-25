@@ -1,5 +1,6 @@
 import argparse
 import inspect
+import json
 
 import pytest
 
@@ -160,7 +161,7 @@ def test_conflicting_environment_and_dotenv_raise(monkeypatch, tmp_path):
         ],
     )
 
-    with pytest.raises(CLIError, match=ENV_API_HASH):
+    with pytest.raises(CLIError, match=ENV_API_HASH) as excinfo:
         load_client_config(
             _namespace(),
             environ={
@@ -169,6 +170,8 @@ def test_conflicting_environment_and_dotenv_raise(monkeypatch, tmp_path):
                 ENV_SESSION: "dotenv-session",
             },
         )
+
+    assert str((tmp_path / ".env").resolve()) in str(excinfo.value)
 
 
 def test_matching_canonical_and_legacy_values_in_environment_do_not_raise(monkeypatch, tmp_path):
@@ -199,7 +202,7 @@ def test_matching_canonical_and_legacy_values_in_environment_do_not_raise(monkey
 def test_conflicting_canonical_and_legacy_values_in_environment_raise(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
-    with pytest.raises(CLIError, match=ENV_API_HASH):
+    with pytest.raises(CLIError, match=ENV_API_HASH) as excinfo:
         load_client_config(
             _namespace(),
             environ={
@@ -209,6 +212,8 @@ def test_conflicting_canonical_and_legacy_values_in_environment_raise(monkeypatc
                 LEGACY_ENV_API_HASH: "legacy-hash",
             },
         )
+
+    assert LEGACY_ENV_API_HASH in str(excinfo.value)
 
 
 def test_autoloads_dotenv_from_current_working_directory(monkeypatch, tmp_path):
@@ -526,3 +531,108 @@ def test_proxy_parser_accepts_proxy_flag(monkeypatch):
     )
 
     assert namespace.proxy == "socks5://localhost:1080"
+
+
+# --- user config ------------------------------------------------------------
+
+
+def _write_user_config(tmp_path, payload):
+    config_dir = tmp_path / "xdg" / "telethon-cli"
+    config_dir.mkdir(parents=True)
+    path = config_dir / "config.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _user_config_environ(tmp_path, **extra):
+    environ = {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+    environ.update(extra)
+    return environ
+
+
+def test_load_client_config_reads_values_from_user_config(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _write_user_config(tmp_path, {"api_id": 100, "api_hash": "hash"})
+
+    config = load_client_config(_namespace(), environ=_user_config_environ(tmp_path))
+
+    assert config == ClientConfig(
+        api_id=100,
+        api_hash="hash",
+        session=str(tmp_path / ".telethon-cli" / "session"),
+        password=None,
+    )
+
+
+def test_matching_environment_and_user_config_do_not_raise(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _write_user_config(tmp_path, {"api_id": "100", "api_hash": "hash"})
+
+    config = load_client_config(
+        _namespace(),
+        environ=_user_config_environ(tmp_path, **{ENV_API_ID: "100", ENV_API_HASH: "hash"}),
+    )
+
+    assert config == ClientConfig(
+        api_id=100,
+        api_hash="hash",
+        session=str(tmp_path / ".telethon-cli" / "session"),
+        password=None,
+    )
+
+
+def test_conflicting_environment_and_user_config_raise(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config_path = _write_user_config(tmp_path, {"api_id": 100, "api_hash": "user-hash"})
+
+    with pytest.raises(CLIError, match=ENV_API_HASH) as excinfo:
+        load_client_config(
+            _namespace(),
+            environ=_user_config_environ(tmp_path, **{ENV_API_ID: "100", ENV_API_HASH: "env-hash"}),
+        )
+
+    assert "TG_API_HASH in environment" in str(excinfo.value)
+    assert "api_hash in {}".format(config_path) in str(excinfo.value)
+
+
+def test_conflicting_dotenv_and_user_config_raise(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _write_dotenv(
+        tmp_path / ".env",
+        [
+            f"{ENV_API_ID}=100",
+            f"{ENV_API_HASH}=dotenv-hash",
+        ],
+    )
+    config_path = _write_user_config(tmp_path, {"api_id": 100, "api_hash": "user-hash"})
+
+    with pytest.raises(CLIError, match=ENV_API_HASH) as excinfo:
+        load_client_config(_namespace(), environ=_user_config_environ(tmp_path))
+
+    assert "TG_API_HASH in" in str(excinfo.value)
+    assert str(config_path) in str(excinfo.value)
+
+
+def test_client_flags_override_user_config_without_conflict(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _write_user_config(tmp_path, {"api_id": 100, "api_hash": "hash", "session": "user-session"})
+
+    config = load_client_config(
+        _namespace(session="flag-session"),
+        environ=_user_config_environ(tmp_path),
+    )
+
+    assert config.session == "flag-session"
+
+
+def test_invalid_proxy_from_user_config_raises(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config_path = _write_user_config(
+        tmp_path,
+        {"api_id": 100, "api_hash": "hash", "proxy": "localhost:1080"},
+    )
+
+    with pytest.raises(CLIError, match="must use one of the schemes") as excinfo:
+        load_client_config(_namespace(), environ=_user_config_environ(tmp_path))
+
+    assert str(config_path) in str(excinfo.value)

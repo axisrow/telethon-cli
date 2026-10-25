@@ -5,7 +5,7 @@ import shlex
 from urllib.parse import urlsplit
 
 from .errors import CLIError
-from .settings import find_project_root
+from .settings import find_project_root, load_user_config, user_config_path
 
 
 ENV_API_ID = "TG_API_ID"
@@ -34,6 +34,20 @@ DEFAULT_ENV_FILE_NAME = ".env"
 DEFAULT_SESSION_DIR_NAME = ".telethon-cli"
 DEFAULT_SESSION_FILE_NAME = "session"
 PROXY_SCHEMES = ("socks5", "socks4", "http")
+_USER_CONFIG_ENV_KEYS = {
+    "api_id": ENV_API_ID,
+    "api_hash": ENV_API_HASH,
+    "session": ENV_SESSION,
+    "password": ENV_PASSWORD,
+    "proxy": ENV_PROXY,
+}
+_CLIENT_FLAG_SOURCES = (
+    ("api_id", "--api-id"),
+    ("api_hash", "--api-hash"),
+    ("session", "--session"),
+    ("password", "--2fa-password"),
+    ("proxy", "--proxy"),
+)
 
 
 @dataclass(frozen=True)
@@ -162,7 +176,7 @@ def _load_dotenv_file(path):
     return values
 
 
-def _canonicalize_environment(values, source_name):
+def _canonicalize_environment(values, scope):
     canonical = {}
     conflicts = []
 
@@ -175,11 +189,13 @@ def _canonicalize_environment(values, source_name):
         for key, value in present[1:]:
             if value != selected_value:
                 conflicts.append(
-                    "{} ({}: {} vs {})".format(canonical_key, source_name, selected_key, key)
+                    "{} ({} in {} vs {} in {})".format(
+                        canonical_key, selected_key, scope, key, scope
+                    )
                 )
                 break
         else:
-            canonical[canonical_key] = selected_value
+            canonical[canonical_key] = (selected_value, "{} in {}".format(selected_key, scope))
 
     if conflicts:
         raise CLIError(
@@ -189,7 +205,7 @@ def _canonicalize_environment(values, source_name):
     return canonical
 
 
-def _resolve_env_file(namespace):
+def resolve_env_file(namespace):
     explicit_path = getattr(namespace, "env_file", None)
     if explicit_path:
         path = Path(explicit_path).expanduser()
@@ -216,17 +232,18 @@ def _resolve_env_file(namespace):
     return None
 
 
-def _merge_environment(environ, dotenv_values, dotenv_path):
-    merged = dict(environ)
+def _merge_sources(primary, secondary):
+    """Merges {key: (value, source)} layers; equal values keep the primary
+    source, mismatches raise with both sources named."""
+    merged = dict(primary)
     conflicts = []
 
-    for key, dotenv_value in dotenv_values.items():
-        env_value = environ.get(key)
-        if env_value is None:
-            merged[key] = dotenv_value
+    for key, (value, source) in secondary.items():
+        if key not in merged:
+            merged[key] = (value, source)
             continue
-        if env_value != dotenv_value:
-            conflicts.append("{} (environment vs {})".format(key, dotenv_path))
+        if merged[key][0] != value:
+            conflicts.append("{} ({} vs {})".format(key, merged[key][1], source))
 
     if conflicts:
         raise CLIError(
@@ -236,27 +253,58 @@ def _merge_environment(environ, dotenv_values, dotenv_path):
     return merged
 
 
+def _load_user_config_sources(environ):
+    path = user_config_path(environ)
+    return {
+        _USER_CONFIG_ENV_KEYS[key]: (value, "{} in {}".format(key, path))
+        for key, value in load_user_config(environ).items()
+    }
+
+
 def _default_session_path(start_path=None):
     project_root = find_project_root(start_path)
     return project_root / DEFAULT_SESSION_DIR_NAME / DEFAULT_SESSION_FILE_NAME
 
 
-def load_client_config(namespace, environ=None):
+def resolve_client_config(namespace, environ=None):
+    """Resolves every client config key to (value, source): env > .env >
+    user config, flags silently override, session default and proxy
+    validation included; api_id/api_hash presence is not checked."""
     environ = os.environ if environ is None else environ
-    environ = _canonicalize_environment(environ, "environment")
-    dotenv_path = _resolve_env_file(namespace)
-    if dotenv_path is not None:
-        dotenv_values = _canonicalize_environment(_load_dotenv_file(dotenv_path), dotenv_path)
-        environ = _merge_environment(environ, dotenv_values, dotenv_path)
+    resolved = _canonicalize_environment(environ, "environment")
 
-    api_id = namespace.api_id if getattr(namespace, "api_id", None) is not None else environ.get(ENV_API_ID)
-    api_hash = namespace.api_hash if getattr(namespace, "api_hash", None) is not None else environ.get(ENV_API_HASH)
-    session = namespace.session if getattr(namespace, "session", None) is not None else environ.get(ENV_SESSION)
-    password = namespace.password if getattr(namespace, "password", None) is not None else environ.get(ENV_PASSWORD)
-    proxy = namespace.proxy if getattr(namespace, "proxy", None) is not None else environ.get(ENV_PROXY)
-    if proxy:
-        proxy_source = "--proxy" if getattr(namespace, "proxy", None) is not None else ENV_PROXY
-        proxy = validate_proxy_spec(proxy, source=proxy_source)
+    dotenv_path = resolve_env_file(namespace)
+    if dotenv_path is not None:
+        dotenv_values = _canonicalize_environment(_load_dotenv_file(dotenv_path), str(dotenv_path))
+        resolved = _merge_sources(resolved, dotenv_values)
+
+    resolved = _merge_sources(resolved, _load_user_config_sources(environ))
+
+    for attr, flag in _CLIENT_FLAG_SOURCES:
+        value = getattr(namespace, attr, None)
+        if value is not None:
+            resolved["TG_{}".format(attr.upper())] = (value, flag)
+
+    session = resolved.get(ENV_SESSION)
+    if session is None or not session[0]:
+        resolved[ENV_SESSION] = (str(_default_session_path()), "default")
+
+    proxy = resolved.get(ENV_PROXY)
+    if proxy is not None and proxy[0]:
+        resolved[ENV_PROXY] = (validate_proxy_spec(proxy[0], source=proxy[1]), proxy[1])
+
+    return resolved
+
+
+def load_client_config(namespace, environ=None):
+    resolved = resolve_client_config(namespace, environ)
+
+    def entry_value(key):
+        entry = resolved.get(key)
+        return entry[0] if entry is not None else None
+
+    api_id = entry_value(ENV_API_ID)
+    api_hash = entry_value(ENV_API_HASH)
 
     missing = []
     if api_id in (None, ""):
@@ -271,7 +319,10 @@ def load_client_config(namespace, environ=None):
     except (TypeError, ValueError) as exc:
         raise CLIError("{} must be an integer".format(ENV_API_ID)) from exc
 
-    if not session:
-        session = str(_default_session_path())
-
-    return ClientConfig(api_id=api_id, api_hash=api_hash, session=session, password=password, proxy=proxy)
+    return ClientConfig(
+        api_id=api_id,
+        api_hash=api_hash,
+        session=entry_value(ENV_SESSION),
+        password=entry_value(ENV_PASSWORD),
+        proxy=entry_value(ENV_PROXY),
+    )

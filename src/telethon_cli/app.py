@@ -1,8 +1,13 @@
 import argparse
 import inspect
 import sys
+from urllib.parse import urlsplit, urlunsplit
 
-from .config import add_client_arguments
+from .config import (
+    add_client_arguments,
+    resolve_client_config,
+    resolve_env_file,
+)
 from .errors import CLIError
 from .registry import discover_project_callables, discover_public_commands
 from .resolver import import_dotted_path
@@ -12,12 +17,14 @@ from .serialization import parse_cli_value, parse_json_input, render_output
 from .settings import (
     DEVELOPER_MODE_CONFIRMATION,
     DEVELOPER_MODE_WARNING,
+    USER_CONFIG_KEYS,
     ProjectSettings,
     ensure_developer_mode_enabled,
     find_project_root,
     get_settings_path,
     load_project_settings,
     save_project_settings,
+    user_config_path,
 )
 
 
@@ -191,6 +198,36 @@ def _handle_settings_developer_mode(namespace):
     return _project_settings_payload(settings)
 
 
+def _mask_proxy(value):
+    if not value:
+        return value
+    split = urlsplit(value)
+    if not split.password:
+        return value
+    host_port = split.netloc.rsplit("@", 1)[1]
+    masked_netloc = "{}:***@{}".format(split.username, host_port)
+    return urlunsplit((split.scheme, masked_netloc, split.path, split.query, split.fragment))
+
+
+def _handle_config_show(namespace):
+    resolved = resolve_client_config(namespace)
+    payload = {}
+    for key in USER_CONFIG_KEYS:
+        entry = resolved.get("TG_{}".format(key.upper()))
+        value = entry[0] if entry is not None else None
+        source = entry[1] if entry is not None else None
+        if key in ("api_hash", "password"):
+            value = None if value is None else "***"
+        elif key == "proxy":
+            value = _mask_proxy(value)
+        payload[key] = {"value": value, "source": source}
+
+    env_file_path = resolve_env_file(namespace)
+    payload["env_file"] = str(env_file_path) if env_file_path else None
+    payload["user_config_path"] = str(user_config_path())
+    return payload
+
+
 def _handle_registry_project(namespace):
     ensure_developer_mode_enabled("registry project")
     records = discover_project_callables()
@@ -348,6 +385,16 @@ def build_parser():
     add_client_arguments(patch_parser)
     _add_output_argument(patch_parser)
     patch_parser.set_defaults(handler=_handle_schema_patch)
+
+    config_parser = subparsers.add_parser("config", help="Inspect effective client configuration")
+    config_subparsers = config_parser.add_subparsers(dest="config_command")
+
+    config_show_parser = config_subparsers.add_parser(
+        "show", help="Show effective client config with the source of every value"
+    )
+    add_client_arguments(config_show_parser)
+    _add_output_argument(config_show_parser)
+    config_show_parser.set_defaults(handler=_handle_config_show)
 
     return parser
 

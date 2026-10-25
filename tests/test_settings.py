@@ -1,4 +1,6 @@
 import argparse
+import json
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +11,9 @@ from telethon_cli.settings import (
     ProjectSettings,
     get_settings_path,
     load_project_settings,
+    load_user_config,
     save_project_settings,
+    user_config_path,
 )
 
 
@@ -89,3 +93,77 @@ def test_materialize_payload_allows_ref_when_developer_mode_is_enabled(monkeypat
     resolved = materialize_payload({"$ref": "telethon.utils.parse_phone"})
 
     assert resolved.__name__ == "parse_phone"
+
+
+# --- user config ------------------------------------------------------------
+
+
+def _write_user_config(tmp_path, payload):
+    config_dir = tmp_path / "xdg" / "telethon-cli"
+    config_dir.mkdir(parents=True)
+    path = config_dir / "config.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_user_config_path_respects_xdg_config_home():
+    path = user_config_path({"XDG_CONFIG_HOME": "/custom/config"})
+
+    assert path == Path("/custom/config/telethon-cli/config.json")
+
+
+def test_user_config_path_falls_back_to_home():
+    path = user_config_path({"HOME": "/home/demo"})
+
+    assert path == Path("/home/demo/.config/telethon-cli/config.json")
+
+
+def test_load_user_config_returns_empty_dict_when_file_is_missing(tmp_path):
+    assert load_user_config({"XDG_CONFIG_HOME": str(tmp_path / "xdg")}) == {}
+
+
+def test_load_user_config_reads_valid_values(tmp_path):
+    _write_user_config(tmp_path, {"api_id": 100, "api_hash": "hash"})
+
+    values = load_user_config({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+
+    assert values == {"api_id": 100, "api_hash": "hash"}
+
+
+def test_load_user_config_rejects_invalid_json(tmp_path):
+    config_dir = tmp_path / "xdg" / "telethon-cli"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.json").write_text("not json", encoding="utf-8")
+
+    with pytest.raises(CLIError, match="Invalid user config"):
+        load_user_config({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+
+
+def test_load_user_config_rejects_non_object_payload(tmp_path):
+    config_dir = tmp_path / "xdg" / "telethon-cli"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.json").write_text("[]", encoding="utf-8")
+
+    with pytest.raises(CLIError, match="must contain a JSON object"):
+        load_user_config({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+
+
+def test_load_user_config_rejects_unknown_keys(tmp_path):
+    _write_user_config(tmp_path, {"api_key": "x"})
+
+    with pytest.raises(CLIError, match="Unknown key 'api_key'"):
+        load_user_config({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+
+
+def test_load_user_config_rejects_non_scalar_values(tmp_path):
+    _write_user_config(tmp_path, {"proxy": ["socks5://host:1080"]})
+
+    with pytest.raises(CLIError, match="must be a string or an integer"):
+        load_user_config({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+
+
+def test_load_user_config_rejects_boolean_values(tmp_path):
+    _write_user_config(tmp_path, {"api_id": True})
+
+    with pytest.raises(CLIError, match="must be a string or an integer"):
+        load_user_config({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})

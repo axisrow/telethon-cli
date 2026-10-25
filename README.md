@@ -41,6 +41,26 @@ Legacy `TELETHON_API_ID`, `TELETHON_API_HASH`, `TELETHON_SESSION`, and
 `TELETHON_PASSWORD` are still accepted as compatibility aliases. When both
 namespaces are present, `telethon-cli` requires the values to match.
 
+### User config
+
+Settings that should persist across projects can live in an optional
+user-level config file at `~/.config/telethon-cli/config.json` (override the
+base directory with `XDG_CONFIG_HOME`):
+
+```json
+{
+  "api_id": 12345,
+  "api_hash": "...",
+  "session": "/path/to/session",
+  "proxy": "socks5://user:pass@host:1080"
+}
+```
+
+A missing file is not an error. Unknown keys are rejected so typos never pass
+silently, and secrets such as `api_hash` belong here or in the environment —
+never in committed files. Inspect the effective configuration, including where
+every value came from, with `telethon-cli config show`.
+
 ### Proxy
 
 On networks where Telegram is throttled or blocked, route the client through a
@@ -99,10 +119,12 @@ telethon-cli users get-me --env-file /path/to/telethon.env --output json
 ```
 
 `telethon-cli` reads the current process environment and also loads `.env`
-automatically when present. If the same Telethon setting is defined both in the
-environment and in `.env`, and the values differ, the command exits with an
-error instead of silently choosing one. CLI flags such as `--api-id`,
-`--api-hash`, `--session`, and `--2fa-password` still override both.
+automatically when present. The user config file participates in the same
+chain: CLI flags > environment/`.env` > user config > defaults. If the same
+Telethon setting is defined in several sources with different values, the
+command exits with an error instead of silently choosing one. CLI flags such
+as `--api-id`, `--api-hash`, `--session`, and `--2fa-password` still override
+everything.
 
 In non-interactive environments, automatic login is not possible. In that case,
 create the session in advance with `telethon-cli login` and reuse it later.
@@ -131,6 +153,7 @@ telethon-cli messages send-message --entity me --message "hello"
 telethon-cli call telethon.utils.parse_phone --args-json '["+1 234 567"]'
 telethon-cli call telethon.tl.functions.help.GetConfigRequest --client-invoke --output json
 telethon-cli settings show --output json
+telethon-cli config show --output json
 ```
 
 ## Schema Drift (temporary)
