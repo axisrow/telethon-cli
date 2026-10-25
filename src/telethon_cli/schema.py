@@ -31,12 +31,8 @@ PROBE_LIMIT = 5
 _CTOR_ID_RE = re.compile(r"ID ([0-9a-f]{8})")
 
 
-def get_override_dir(start_path=None):
-    return find_project_root(start_path) / DEFAULT_SESSION_DIR_NAME
-
-
 def get_override_path(start_path=None):
-    return get_override_dir(start_path) / OVERRIDE_FILE_NAME
+    return find_project_root(start_path) / DEFAULT_SESSION_DIR_NAME / OVERRIDE_FILE_NAME
 
 
 def read_installed_layer():
@@ -47,7 +43,7 @@ def read_installed_layer():
     return getattr(alltlobjects, "LAYER", None)
 
 
-def load_schema_text(namespace, start_path=None):
+def load_schema_text(namespace):
     """Returns (text, source_name) from --schema-file.
 
     There is no auto-fetch: no public source publishes a fresh api.tl (the
@@ -64,7 +60,7 @@ def load_schema_text(namespace, start_path=None):
         )
     source = Path(schema_file)
     if not source.is_absolute():
-        source = find_project_root(start_path) / source
+        source = find_project_root() / source
     try:
         return source.read_text(encoding="utf-8"), "file:{}".format(source)
     except OSError as exc:
@@ -147,10 +143,10 @@ def load_override(path, installed_layer):
     return "applied", module, None
 
 
-def auto_apply_override(start_path=None):
+def auto_apply_override():
     """Applies .telethon-cli/tl_patch.py before command dispatch. Never raises."""
     try:
-        path = get_override_path(start_path)
+        path = get_override_path()
         if not path.exists():
             return
         status, module, detail = load_override(path, read_installed_layer())
@@ -172,9 +168,9 @@ def auto_apply_override(start_path=None):
         )
 
 
-def _load_published_schema(namespace, start_path=None):
+def _load_published_schema(namespace):
     """Returns (layer, constructors, parse_skipped, source_name)."""
-    text, source_name = load_schema_text(namespace, start_path)
+    text, source_name = load_schema_text(namespace)
     layer, constructors, parse_skipped = tlgen.parse_schema(text)
     if layer is None:
         raise CLIError(
@@ -183,14 +179,14 @@ def _load_published_schema(namespace, start_path=None):
     return layer, constructors, parse_skipped, source_name
 
 
-def _schema_status_payload(namespace, start_path=None):
+def _schema_status_payload(namespace):
     installed_layer = read_installed_layer()
     if installed_layer is None:
         raise CLIError(
             "Cannot determine the installed telethon layer (is telethon installed?)"
         )
     try:
-        layer, _constructors, _parse_skipped, source = _load_published_schema(namespace, start_path)
+        layer, _constructors, _parse_skipped, source = _load_published_schema(namespace)
     except CLIError as exc:
         raise CLIError(
             "{} (installed telethon layer is {})".format(exc, installed_layer)
@@ -200,7 +196,7 @@ def _schema_status_payload(namespace, start_path=None):
         "published_layer": layer,
         "published_source": source,
         "drift": layer != installed_layer,
-        "override_path": str(get_override_path(start_path)),
+        "override_path": str(get_override_path()),
     }
 
 

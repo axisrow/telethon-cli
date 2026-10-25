@@ -1,6 +1,6 @@
 import argparse
-import json
 
+from conftest import _write_user_config
 from telethon_cli import app
 from telethon_cli.registry import CallableRecord
 
@@ -79,16 +79,10 @@ def test_config_show_parser_accepts_client_flags(monkeypatch):
     assert namespace.session == "s"
 
 
-def test_config_show_masks_secrets_and_reports_sources(monkeypatch, tmp_path):
-    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    config_path = tmp_path / "xdg" / "telethon-cli" / "config.json"
-    config_path.parent.mkdir(parents=True)
-    config_path.write_text(
-        json.dumps({"api_hash": "user-hash", "session": "user-session"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def test_config_show_masks_secrets_and_reports_sources(monkeypatch, project_root):
+    config_path = _write_user_config(
+        project_root, {"api_hash": "user-hash", "session": "user-session"})
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project_root / "xdg"))
     monkeypatch.setenv("TG_API_ID", "100")
     monkeypatch.setenv("TG_PROXY", "socks5://user:secret@host:1080")
 
@@ -110,26 +104,22 @@ def test_config_show_masks_secrets_and_reports_sources(monkeypatch, tmp_path):
     assert payload["env_file"] is None
 
 
-def test_config_show_works_without_any_configuration(monkeypatch, tmp_path):
-    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def test_config_show_works_without_any_configuration(monkeypatch, project_root):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project_root / "xdg"))
 
     payload = app._handle_config_show(_config_show_namespace())
 
     assert payload["api_id"] == {"value": None, "source": None}
     assert payload["api_hash"] == {"value": None, "source": None}
     assert payload["session"] == {
-        "value": str(tmp_path / ".telethon-cli" / "session"),
+        "value": str(project_root / ".telethon-cli" / "session"),
         "source": "default",
     }
 
 
-def test_config_show_reports_flag_and_env_file_sources(monkeypatch, tmp_path):
-    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    env_file = tmp_path / "custom.env"
+def test_config_show_reports_flag_and_env_file_sources(monkeypatch, project_root):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project_root / "xdg"))
+    env_file = project_root / "custom.env"
     env_file.write_text("TG_API_ID=100\nTG_API_HASH=hash\n", encoding="utf-8")
 
     payload = app._handle_config_show(

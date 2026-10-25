@@ -4,6 +4,8 @@ import sys
 from urllib.parse import urlsplit, urlunsplit
 
 from .config import (
+    SECRET_USER_CONFIG_KEYS,
+    USER_CONFIG_ENV_KEYS,
     add_client_arguments,
     resolve_client_config,
     resolve_env_file,
@@ -17,7 +19,6 @@ from .serialization import parse_cli_value, parse_json_input, render_output
 from .settings import (
     DEVELOPER_MODE_CONFIRMATION,
     DEVELOPER_MODE_WARNING,
-    USER_CONFIG_KEYS,
     ProjectSettings,
     ensure_developer_mode_enabled,
     find_project_root,
@@ -210,19 +211,18 @@ def _mask_proxy(value):
 
 
 def _handle_config_show(namespace):
-    resolved = resolve_client_config(namespace)
+    env_file_path = resolve_env_file(namespace)
+    resolved = resolve_client_config(namespace, env_file=env_file_path)
     payload = {}
-    for key in USER_CONFIG_KEYS:
-        entry = resolved.get("TG_{}".format(key.upper()))
-        value = entry[0] if entry is not None else None
-        source = entry[1] if entry is not None else None
-        if key in ("api_hash", "password"):
+    for key, env_key in USER_CONFIG_ENV_KEYS.items():
+        entry = resolved.get(env_key)
+        value, source = entry if entry is not None else (None, None)
+        if key in SECRET_USER_CONFIG_KEYS:
             value = None if value is None else "***"
         elif key == "proxy":
             value = _mask_proxy(value)
         payload[key] = {"value": value, "source": source}
 
-    env_file_path = resolve_env_file(namespace)
     payload["env_file"] = str(env_file_path) if env_file_path else None
     payload["user_config_path"] = str(user_config_path())
     return payload

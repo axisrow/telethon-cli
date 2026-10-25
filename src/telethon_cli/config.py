@@ -34,20 +34,15 @@ DEFAULT_ENV_FILE_NAME = ".env"
 DEFAULT_SESSION_DIR_NAME = ".telethon-cli"
 DEFAULT_SESSION_FILE_NAME = "session"
 PROXY_SCHEMES = ("socks5", "socks4", "http")
-_USER_CONFIG_ENV_KEYS = {
+USER_CONFIG_ENV_KEYS = {
     "api_id": ENV_API_ID,
     "api_hash": ENV_API_HASH,
     "session": ENV_SESSION,
     "password": ENV_PASSWORD,
     "proxy": ENV_PROXY,
 }
-_CLIENT_FLAG_SOURCES = (
-    ("api_id", "--api-id"),
-    ("api_hash", "--api-hash"),
-    ("session", "--session"),
-    ("password", "--2fa-password"),
-    ("proxy", "--proxy"),
-)
+# Values masked as "***" by `config show`
+SECRET_USER_CONFIG_KEYS = frozenset({"api_hash", "password"})
 
 
 @dataclass(frozen=True)
@@ -88,7 +83,11 @@ _CLIENT_ARGUMENTS = (
     ("--proxy", {"dest": "proxy", "help": "Proxy URL, e.g. socks5://user:pass@host:1080 (socks5/socks4/http)"}),
     ("--env-file", {"dest": "env_file", "help": "Path to a dotenv file with Telethon credentials"}),
 )
-CLIENT_ARGUMENT_FLAGS = tuple(flag for flag, _options in _CLIENT_ARGUMENTS)
+_CLIENT_FLAG_SOURCES = tuple(
+    (options["dest"], flag)
+    for flag, options in _CLIENT_ARGUMENTS
+    if flag != "--env-file"
+)
 
 
 def add_client_arguments(parser, skip_flags=()):
@@ -256,7 +255,7 @@ def _merge_sources(primary, secondary):
 def _load_user_config_sources(environ):
     path = user_config_path(environ)
     return {
-        _USER_CONFIG_ENV_KEYS[key]: (value, "{} in {}".format(key, path))
+        USER_CONFIG_ENV_KEYS[key]: (value, "{} in {}".format(key, path))
         for key, value in load_user_config(environ).items()
     }
 
@@ -266,14 +265,18 @@ def _default_session_path(start_path=None):
     return project_root / DEFAULT_SESSION_DIR_NAME / DEFAULT_SESSION_FILE_NAME
 
 
-def resolve_client_config(namespace, environ=None):
+_UNSET = object()
+
+
+def resolve_client_config(namespace, environ=None, env_file=_UNSET):
     """Resolves every client config key to (value, source): env > .env >
     user config, flags silently override, session default and proxy
-    validation included; api_id/api_hash presence is not checked."""
+    validation included; api_id/api_hash presence is not checked. Callers
+    that already resolved the dotenv path may pass it as `env_file`."""
     environ = os.environ if environ is None else environ
     resolved = _canonicalize_environment(environ, "environment")
 
-    dotenv_path = resolve_env_file(namespace)
+    dotenv_path = resolve_env_file(namespace) if env_file is _UNSET else env_file
     if dotenv_path is not None:
         dotenv_values = _canonicalize_environment(_load_dotenv_file(dotenv_path), str(dotenv_path))
         resolved = _merge_sources(resolved, dotenv_values)

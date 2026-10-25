@@ -1,9 +1,9 @@
 import argparse
-import json
 from pathlib import Path
 
 import pytest
 
+from conftest import _write_user_config
 from telethon_cli import app
 from telethon_cli.errors import CLIError
 from telethon_cli.serialization import materialize_payload
@@ -96,14 +96,6 @@ def test_materialize_payload_allows_ref_when_developer_mode_is_enabled(monkeypat
 
 
 # --- user config ------------------------------------------------------------
-
-
-def _write_user_config(tmp_path, payload):
-    config_dir = tmp_path / "xdg" / "telethon-cli"
-    config_dir.mkdir(parents=True)
-    path = config_dir / "config.json"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
 
 
 def test_user_config_path_respects_xdg_config_home():
