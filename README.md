@@ -112,6 +112,54 @@ telethon-cli call telethon.tl.functions.help.GetConfigRequest --client-invoke --
 telethon-cli settings show --output json
 ```
 
+## Schema Drift (temporary)
+
+Telethon releases lag the live Telegram TL schema. When a channel's history
+contains constructors the installed telethon does not know, iterating it fails
+with `TypeNotFoundError`. `telethon-cli schema` is an explicitly **temporary**
+bridge for that gap until upstream telethon ships a release covering the live
+schema.
+
+Check for drift — bundled layer vs a published schema, optionally with a
+read-only live probe of a channel (requires a logged-in session):
+
+```bash
+telethon-cli schema status --schema-file path/to/api.tl
+telethon-cli schema status --schema-file path/to/api.tl --probe @somechannel
+```
+
+`status` is read-only and needs no developer mode. It exits non-zero when the
+published layer cannot be determined, or when the probe hits unknown
+constructors (their ids are listed).
+
+Where to get a schema text: there is no public auto-updating source — the
+PyPI sdist stopped shipping `telethon_generator` data, and the upstream v1
+branch and docs pages lag the releases. Take `telethon_generator/data/api.tl`
+from the telethon source tree of the release you want to match (or any
+fresher TL schema text). `schema status --probe` is the ground truth when no
+fresher text exists.
+
+Patch the drift — generates deserialization-only classes for the constructors
+missing from the installed telethon and registers them in telethon's runtime
+lookup table. Gated behind developer mode; prints what it is about to do first:
+
+```bash
+telethon-cli schema patch --schema-file path/to/api.tl --dry-run
+telethon-cli schema patch --schema-file path/to/api.tl --yes
+telethon-cli schema patch --schema-file path/to/api.tl --probe @somechannel --yes
+```
+
+Notes:
+
+- The artifact is a single generated file, `.telethon-cli/tl_patch.py` at the
+  project root. It is applied automatically at startup for every subsequent
+  command in the project. Delete the file to undo.
+- Patched constructors are receive-only: sending them back is not supported.
+- Re-run `schema patch` after upgrading telethon (the override detects the
+  upgrade and disables itself).
+- Constructors newer than the newest obtainable schema cannot be synthesized;
+  the probe lists such ids as unpatchable.
+
 ## Release Process
 
 Build and validate release artifacts locally before uploading:
@@ -154,6 +202,21 @@ python -m twine upload dist/*
 When `twine` prompts for credentials, use username `__token__` and your
 `pypi-...` API token as the password. Keep PyPI tokens out of the repository
 and provide them through the environment or `twine` prompt.
+
+### PyPI Token Scoping
+
+PyPI API tokens can be **account-wide** or **project-scoped**:
+
+- **Project-scoped** tokens only allow uploads to the specific project they were
+  created for. A token scoped to `telethon-cli` cannot upload `direct-cli` —
+  you will get **403 Forbidden**.
+- **Account-wide** tokens allow uploads to any project under your account.
+- For the **first publication** of a new project, you **must** use an
+  account-wide token (project-scoped tokens cannot be created until the project
+  exists on PyPI).
+- After the first successful upload, create a project-scoped token at
+  https://pypi.org/manage/account/token/ and replace the account-wide token in
+  `.env`.
 
 For every subsequent release, bump `version` in `pyproject.toml` before
 building. PyPI rejects uploads for versions that already exist.

@@ -7,6 +7,7 @@ from .errors import CLIError
 from .registry import discover_project_callables, discover_public_commands
 from .resolver import import_dotted_path
 from .runtime import login, logout, run_project_call, run_public_command
+from .schema import _handle_schema_patch, _handle_schema_status, auto_apply_override
 from .serialization import parse_cli_value, parse_json_input, render_output
 from .settings import (
     DEVELOPER_MODE_CONFIRMATION,
@@ -30,6 +31,15 @@ def _add_output_argument(parser):
         default="text",
         help="Output format",
     )
+
+
+def _add_schema_source_arguments(parser, probe_help):
+    parser.add_argument(
+        "--schema-file",
+        dest="schema_file",
+        help="Path to a .tl schema text defining the published layer",
+    )
+    parser.add_argument("--probe", metavar="ENTITY", help=probe_help)
 
 
 def _add_json_arguments(parser, flag_prefix="", dest_prefix=None):
@@ -295,6 +305,43 @@ def build_parser():
     )
     developer_mode_parser.set_defaults(handler=_handle_settings_developer_mode)
 
+    schema_parser = subparsers.add_parser(
+        "schema",
+        help="Inspect and patch TL schema drift (temporary bridge)",
+    )
+    schema_subparsers = schema_parser.add_subparsers(dest="schema_command")
+
+    status_parser = schema_subparsers.add_parser(
+        "status",
+        help="Compare the installed telethon layer against a published schema",
+    )
+    _add_schema_source_arguments(
+        status_parser, "Read-only live check that ENTITY's recent messages parse")
+    add_client_arguments(status_parser)
+    _add_output_argument(status_parser)
+    status_parser.set_defaults(handler=_handle_schema_status)
+
+    patch_parser = schema_subparsers.add_parser(
+        "patch",
+        help="Generate constructors missing from the installed telethon",
+    )
+    _add_schema_source_arguments(
+        patch_parser, "Also live-probe ENTITY and report ids the schema cannot fix")
+    patch_parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Apply without interactive confirmation",
+    )
+    patch_parser.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Print the plan without writing anything",
+    )
+    add_client_arguments(patch_parser)
+    _add_output_argument(patch_parser)
+    patch_parser.set_defaults(handler=_handle_schema_patch)
+
     return parser
 
 
@@ -304,6 +351,12 @@ def main(argv=None):
     if not hasattr(namespace, "handler"):
         parser.print_help(sys.stderr)
         return 1
+
+    # `schema` handlers need the pristine lookup tables for the diff, so the
+    # override is auto-applied for every command EXCEPT schema (a fresh
+    # process after this one applies it normally).
+    if namespace.command != "schema":
+        auto_apply_override()
 
     try:
         result = namespace.handler(namespace)
