@@ -8,7 +8,7 @@ telethon imports here so tests can exercise parsing offline.
 import re
 import zlib
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 
 class TlGenError(Exception):

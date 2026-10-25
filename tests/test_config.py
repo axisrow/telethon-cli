@@ -1,9 +1,9 @@
 import argparse
 import inspect
-import json
 
 import pytest
 
+from conftest import _user_config_environ, _write_user_config
 from telethon_cli import app
 from telethon_cli.config import (
     ClientConfig,
@@ -534,20 +534,6 @@ def test_proxy_parser_accepts_proxy_flag(monkeypatch):
 
 
 # --- user config ------------------------------------------------------------
-
-
-def _write_user_config(tmp_path, payload):
-    config_dir = tmp_path / "xdg" / "telethon-cli"
-    config_dir.mkdir(parents=True)
-    path = config_dir / "config.json"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
-def _user_config_environ(tmp_path, **extra):
-    environ = {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}
-    environ.update(extra)
-    return environ
 
 
 def test_load_client_config_reads_values_from_user_config(monkeypatch, tmp_path):

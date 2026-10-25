@@ -145,8 +145,6 @@ async def _authorize_client(client, namespace):
 
 def _proxy_arg(proxy_spec):
     """Telethon proxy tuple ("socks5"/"socks4"/"http", host, port, rdns, user, pass)."""
-    if not proxy_spec:
-        return None
     if python_socks is None:
         raise CLIError(
             "A proxy is configured but python-socks is not installed, and telethon "
