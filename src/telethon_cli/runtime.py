@@ -3,6 +3,7 @@ import getpass
 import inspect
 from pathlib import Path
 import sys
+from urllib.parse import unquote, urlsplit
 
 from telethon import TelegramClient
 
@@ -18,6 +19,11 @@ try:
     from telethon.errors import SessionPasswordNeededError
 except ImportError:  # pragma: no cover - covered once bootstrap runs
     SessionPasswordNeededError = None
+
+try:
+    import python_socks  # noqa: F401 - availability flag for the proxy feature
+except ImportError:  # pragma: no cover - covered once bootstrap runs
+    python_socks = None
 
 
 NO_AUTO_CONNECT_METHODS = frozenset({
@@ -137,10 +143,30 @@ async def _authorize_client(client, namespace):
     return client
 
 
+def _proxy_arg(proxy_spec):
+    """Telethon proxy tuple ("socks5"/"socks4"/"http", host, port, rdns, user, pass)."""
+    if not proxy_spec:
+        return None
+    if python_socks is None:
+        raise CLIError(
+            "A proxy is configured but python-socks is not installed, and telethon "
+            "would silently ignore it. Install it with: pip install 'telethon-cli[proxy]'"
+        )
+    split = urlsplit(proxy_spec)
+    # urlsplit keeps percent-encoding in .username/.password; the proxy expects
+    # the decoded credentials ("p%40ss" must arrive as "p@ss").
+    username = unquote(split.username) if split.username else None
+    password = unquote(split.password) if split.password else None
+    return (split.scheme, split.hostname, split.port, True, username, password)
+
+
 def create_client(namespace):
     config = load_client_config(namespace)
     _ensure_session_directory(config.session)
-    return TelegramClient(config.session, config.api_id, config.api_hash)
+    kwargs = {}
+    if config.proxy:
+        kwargs["proxy"] = _proxy_arg(config.proxy)
+    return TelegramClient(config.session, config.api_id, config.api_hash, **kwargs)
 
 
 async def _authorized_client(namespace, *, allow_interactive_login=True):

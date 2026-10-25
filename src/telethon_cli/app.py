@@ -226,7 +226,14 @@ def build_parser():
                 help=command.summary or command.name,
                 description=command.summary or command.dotted_path,
             )
-            add_client_arguments(command_parser)
+            # A method parameter that would collide with a client flag (e.g.
+            # set_proxy's `proxy`) owns the flag, as before the client flags
+            # existed; the connection itself is then configured via TG_PROXY.
+            parameter_flags = {
+                "--{}".format(param.name.replace("_", "-"))
+                for param in _iter_signature_parameters(command.signature)
+            }
+            add_client_arguments(command_parser, skip_flags=parameter_flags)
             _add_output_argument(command_parser)
             _add_json_arguments(command_parser)
 

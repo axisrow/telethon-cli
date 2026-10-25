@@ -9,10 +9,12 @@ from telethon_cli.config import (
     ENV_API_HASH,
     ENV_API_ID,
     ENV_PASSWORD,
+    ENV_PROXY,
     ENV_SESSION,
     LEGACY_ENV_API_HASH,
     LEGACY_ENV_API_ID,
     LEGACY_ENV_PASSWORD,
+    LEGACY_ENV_PROXY,
     LEGACY_ENV_SESSION,
     load_client_config,
 )
@@ -391,3 +393,136 @@ def test_logout_parser_accepts_session_flag(monkeypatch):
     )
 
     assert namespace.session == "/tmp/telethon-session"
+
+
+# --- proxy -----------------------------------------------------------------
+
+
+def test_load_client_config_parses_proxy_from_environment(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(
+        _namespace(),
+        environ={
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+            ENV_PROXY: "socks5://user:secret@localhost:1080",
+        },
+    )
+
+    assert config.proxy == "socks5://user:secret@localhost:1080"
+
+
+def test_load_client_config_parses_proxy_from_legacy_environment(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(
+        _namespace(),
+        environ={
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+            LEGACY_ENV_PROXY: "http://proxy.local:8080",
+        },
+    )
+
+    assert config.proxy == "http://proxy.local:8080"
+
+
+def test_proxy_flag_overrides_environment(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(
+        _namespace(proxy="socks4://flag-host:1080"),
+        environ={
+            ENV_API_ID: "100",
+            ENV_API_HASH: "hash",
+            ENV_PROXY: "socks5://env-host:1080",
+        },
+    )
+
+    assert config.proxy == "socks4://flag-host:1080"
+
+
+def test_proxy_without_scheme_raises(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match="must use one of the schemes"):
+        load_client_config(
+            _namespace(),
+            environ={
+                ENV_API_ID: "100",
+                ENV_API_HASH: "hash",
+                ENV_PROXY: "localhost:1080",
+            },
+        )
+
+
+def test_proxy_without_port_raises(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match="port"):
+        load_client_config(
+            _namespace(),
+            environ={
+                ENV_API_ID: "100",
+                ENV_API_HASH: "hash",
+                ENV_PROXY: "socks5://localhost",
+            },
+        )
+
+
+def test_proxy_with_non_numeric_port_raises_instead_of_crashing(monkeypatch, tmp_path):
+    # urlsplit().port raises ValueError itself; it must surface as CLIError
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match="port"):
+        load_client_config(
+            _namespace(),
+            environ={
+                ENV_API_ID: "100",
+                ENV_API_HASH: "hash",
+                ENV_PROXY: "socks5://localhost:abc",
+            },
+        )
+
+
+def test_proxy_error_names_the_flag_when_it_came_from_the_flag(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match="--proxy"):
+        load_client_config(
+            _namespace(proxy="socks4a://localhost:1080"),
+            environ={
+                ENV_API_ID: "100",
+                ENV_API_HASH: "hash",
+            },
+        )
+
+
+def test_proxy_without_host_raises(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match="host"):
+        load_client_config(
+            _namespace(),
+            environ={
+                ENV_API_ID: "100",
+                ENV_API_HASH: "hash",
+                ENV_PROXY: "socks5://:1080",
+            },
+        )
+
+
+def test_proxy_parser_accepts_proxy_flag(monkeypatch):
+    monkeypatch.setattr(app, "discover_public_commands", lambda: ())
+
+    parser = app.build_parser()
+    namespace = parser.parse_args(
+        [
+            "login",
+            "--proxy",
+            "socks5://localhost:1080",
+        ]
+    )
+
+    assert namespace.proxy == "socks5://localhost:1080"

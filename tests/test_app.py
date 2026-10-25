@@ -35,3 +35,18 @@ def test_registry_project_output_includes_method_field(monkeypatch):
         {"path": "telethon.sample.Widget", "kind": "method", "method": "run"},
         {"path": "telethon.sample.Widget", "kind": "class"},
     ]
+
+
+def test_set_proxy_command_owns_proxy_flag():
+    # set_proxy's method parameter predates the client-level --proxy flag and
+    # keeps owning it; the connection proxy is then configured via TG_PROXY.
+    parser = app.build_parser()
+    namespace = parser.parse_args([
+        "base",
+        "set-proxy",
+        "--proxy",
+        "socks5://localhost:1080",
+    ])
+
+    assert namespace.param_proxy == "socks5://localhost:1080"
+    assert not hasattr(namespace, "proxy")

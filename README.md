@@ -41,6 +41,27 @@ Legacy `TELETHON_API_ID`, `TELETHON_API_HASH`, `TELETHON_SESSION`, and
 `TELETHON_PASSWORD` are still accepted as compatibility aliases. When both
 namespaces are present, `telethon-cli` requires the values to match.
 
+### Proxy
+
+On networks where Telegram is throttled or blocked, route the client through a
+proxy with `TG_PROXY` (or the `--proxy` flag, or legacy `TELETHON_PROXY`):
+
+```dotenv
+TG_PROXY=socks5://user:pass@host:1080
+```
+
+Supported schemes: `socks5`, `socks4`, `http`. DNS resolves on the proxy side
+(`rdns=True`), which is what censored networks usually need. The proxy is used
+by every command that connects.
+
+The proxy support needs one extra dependency:
+
+```bash
+python -m pip install 'telethon-cli[proxy]'
+```
+
+Without it the CLI exits with an error instead of silently ignoring the proxy.
+
 On first login, `telethon-cli` can create and store a Telethon session in the
 project automatically. You can create it explicitly:
 
