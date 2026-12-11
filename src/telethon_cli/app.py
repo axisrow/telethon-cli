@@ -10,7 +10,8 @@ from .config import (
     resolve_client_config,
     resolve_env_file,
 )
-from .errors import CLIError
+from .errors import CLIError, UncertainOutcomeError
+from .forums import create_forum, create_topic
 from .registry import discover_project_callables, discover_public_commands
 from .resolver import import_dotted_path
 from .runtime import login, logout, run_project_call, run_public_command
@@ -386,6 +387,36 @@ def build_parser():
     _add_output_argument(patch_parser)
     patch_parser.set_defaults(handler=_handle_schema_patch)
 
+    forums_parser = subparsers.add_parser(
+        "forums",
+        help="Create a private forum supergroup and topics in an existing forum",
+    )
+    forums_subparsers = forums_parser.add_subparsers(dest="forums_command")
+
+    forum_create_parser = forums_subparsers.add_parser(
+        "create",
+        help="Create a private supergroup with forum topics enabled",
+    )
+    forum_create_parser.add_argument("--title", required=True, help="Forum title")
+    add_client_arguments(forum_create_parser)
+    _add_output_argument(forum_create_parser)
+    forum_create_parser.set_defaults(handler=create_forum)
+
+    topic_create_parser = forums_subparsers.add_parser(
+        "create-topic",
+        help="Create a topic in an existing forum",
+    )
+    topic_create_parser.add_argument(
+        "--forum",
+        required=True,
+        type=parse_cli_value,
+        help="Forum to add the topic to, as the chat_id returned by `forums create`",
+    )
+    topic_create_parser.add_argument("--title", required=True, help="Topic title")
+    add_client_arguments(topic_create_parser)
+    _add_output_argument(topic_create_parser)
+    topic_create_parser.set_defaults(handler=create_topic)
+
     config_parser = subparsers.add_parser("config", help="Inspect effective client configuration")
     config_subparsers = config_parser.add_subparsers(dest="config_command")
 
@@ -414,6 +445,9 @@ def main(argv=None):
 
     try:
         result = namespace.handler(namespace)
+    except UncertainOutcomeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     except CLIError as exc:
         print(str(exc), file=sys.stderr)
         return 2
