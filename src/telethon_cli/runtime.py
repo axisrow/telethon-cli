@@ -6,9 +6,10 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 from telethon import TelegramClient
+from telethon.errors import RPCError
 
-from .config import load_client_config
-from .errors import CLIError
+from .config import ENV_SESSION, load_client_config, resolve_client_config
+from .errors import CLIError, UncertainOutcomeError
 
 try:
     from telethon.tl.tlobject import TLRequest
@@ -158,17 +159,17 @@ def _proxy_arg(proxy_spec):
     return (split.scheme, split.hostname, split.port, True, username, password)
 
 
-def create_client(namespace):
+def create_client(namespace, **client_options):
     config = load_client_config(namespace)
     _ensure_session_directory(config.session)
     kwargs = {}
     if config.proxy:
         kwargs["proxy"] = _proxy_arg(config.proxy)
-    return TelegramClient(config.session, config.api_id, config.api_hash, **kwargs)
+    return TelegramClient(config.session, config.api_id, config.api_hash, **kwargs, **client_options)
 
 
-async def _authorized_client(namespace, *, allow_interactive_login=True):
-    client = create_client(namespace)
+async def _authorized_client(namespace, *, allow_interactive_login=True, client_options=None):
+    client = create_client(namespace, **(client_options or {}))
     await client.connect()
     if await client.is_user_authorized():
         return client
@@ -242,6 +243,101 @@ async def _invoke_request_with_client(namespace, request):
         return await client(request)
     finally:
         await client.disconnect()
+
+
+# Telethon on its own re-sends a request: `request_retries` times after a 5xx
+# answer, once more after sleeping through a short flood wait, and again when
+# it reconnects after a dropped connection (`auto_reconnect`). A write is
+# instead dispatched exactly once and its outcome reported, so all three are
+# switched off for write commands.
+WRITE_CLIENT_OPTIONS = {
+    "request_retries": 0,
+    "flood_sleep_threshold": 0,
+    "auto_reconnect": False,
+}
+
+
+def _require_explicit_session(namespace, command):
+    """Write commands never fall back to the project's default session."""
+    _, source = resolve_client_config(namespace)[ENV_SESSION]
+    if source == "default":
+        raise CLIError(
+            "`{}` changes Telegram and needs an explicitly selected account: pass "
+            "--session (or set TG_SESSION). The default project session is not used."
+            .format(command)
+        )
+
+
+def _describe(exc):
+    if isinstance(exc, asyncio.CancelledError):
+        # What telethon does to a pending request when the connection is lost.
+        return "the connection was lost before an answer arrived"
+    return "{}: {}".format(type(exc).__name__, exc)
+
+
+def run_write(namespace, command, operation):
+    """Runs ``await operation(client, send)`` and reports what the write did.
+
+    ``send`` dispatches exactly one request. Whatever fails before that is an
+    ordinary ``CLIError``. Once the request is on the wire, only an explicit
+    Telegram error proves that nothing was written; any other failure, or an
+    answer without the id of what was created, raises ``UncertainOutcomeError``.
+    Nothing is ever retried.
+    """
+    _require_explicit_session(namespace, command)
+    state = {"sent": False}
+
+    async def send(client, request):
+        state["sent"] = True
+        return await client(request)
+
+    def uncertain(cause):
+        return UncertainOutcomeError(
+            "Uncertain outcome of `{}`: {}. The write may or may not have been "
+            "applied; check what exists before running the command again. "
+            "Nothing was retried.".format(command, cause)
+        )
+
+    try:
+        result = _run(_write_async(namespace, operation, send))
+    except KeyboardInterrupt:
+        if state["sent"]:
+            raise uncertain("interrupted after the request was sent") from None
+        raise
+    except (Exception, asyncio.CancelledError) as exc:
+        if state["sent"] and not isinstance(exc, RPCError):
+            raise uncertain("Telegram did not confirm it ({})".format(_describe(exc))) from exc
+        if isinstance(exc, CLIError):
+            raise
+        if state["sent"]:
+            raise CLIError("Telegram rejected `{}`: {}".format(command, _describe(exc))) from exc
+        raise CLIError(
+            "`{}` failed before the request was sent: {}".format(command, _describe(exc))
+        ) from exc
+
+    if result is None:
+        raise uncertain("Telegram accepted the request, but its answer carries no id")
+    return result
+
+
+async def _disconnect(client):
+    """Closing the client must not decide what the write did: Telegram has
+    already answered, so a failure here is only reported."""
+    try:
+        await client.disconnect()
+    except Exception as exc:
+        print("Warning: could not disconnect cleanly: {}".format(_describe(exc)), file=sys.stderr)
+
+
+async def _write_async(namespace, operation, send):
+    client = await _authorized_client(namespace, client_options=WRITE_CLIENT_OPTIONS)
+    try:
+        result = await operation(client, send)
+    except BaseException:
+        await _disconnect(client)
+        raise
+    await _disconnect(client)
+    return result
 
 
 async def _run_public_command_async(namespace, command, args, kwargs):

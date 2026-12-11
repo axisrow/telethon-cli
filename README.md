@@ -156,6 +156,48 @@ telethon-cli settings show --output json
 telethon-cli config show --output json
 ```
 
+## Forums
+
+Two write commands prepare a private forum for tests without a desktop client.
+Both change Telegram, so they refuse to run on the project's default session:
+select the account explicitly with `--session` (or `TG_SESSION`) and use the
+same account for every step.
+
+```bash
+telethon-cli forums create --title "QA forum" --session /path/to/qa-session --output json
+telethon-cli forums create-topic --forum -1001234567890 --title "Topic A" --session /path/to/qa-session --output json
+```
+
+```json
+{"chat_id": -1001234567890, "title": "QA forum"}
+{"chat_id": -1001234567890, "title": "Topic A", "topic_id": 5}
+```
+
+- `forums create` sends one `channels.createChannel` for a supergroup with
+  topics enabled. It never sets a public username, invites anyone, or edits an
+  existing chat.
+- `forums create-topic` adds one topic to the forum given by `--forum`. A
+  target that is not a forum is refused; the command never changes chat
+  settings.
+- `chat_id` is the marked chat id, the same integer other commands accept as
+  `--entity`. `topic_id` is the id of the topic's service message and works as
+  `--reply-to`:
+
+  ```bash
+  telethon-cli messages iter-messages --entity -1001234567890 --reply-to 5 --limit 1
+  ```
+
+Each write is sent exactly once and nothing is retried automatically, not
+even by telethon's own reconnect: a connection lost after the request went
+out is reported as uncertain, and one lost before it is an ordinary error to
+run again. The exit code tells a script what happened:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Created; the ids are on stdout. |
+| `2` | Nothing was written: invalid arguments, no explicitly selected account, the connection was lost before the request went out, or Telegram rejected the request (the message says why). |
+| `3` | Uncertain: the request was sent, but Telegram did not confirm it, so the forum or topic may already exist. Check before running the command again. |
+
 ## Schema Drift (temporary)
 
 Telethon releases lag the live Telegram TL schema. When a channel's history
