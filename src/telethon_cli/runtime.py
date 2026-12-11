@@ -310,7 +310,7 @@ def run_write(namespace, command, operation):
         if isinstance(exc, CLIError):
             raise
         if state["sent"]:
-            raise CLIError("Telegram rejected `{}`: {}".format(command, exc)) from exc
+            raise CLIError("Telegram rejected `{}`: {}".format(command, _describe(exc))) from exc
         raise CLIError(
             "`{}` failed before the request was sent: {}".format(command, _describe(exc))
         ) from exc
@@ -320,12 +320,24 @@ def run_write(namespace, command, operation):
     return result
 
 
+async def _disconnect(client):
+    """Closing the client must not decide what the write did: Telegram has
+    already answered, so a failure here is only reported."""
+    try:
+        await client.disconnect()
+    except Exception as exc:
+        print("Warning: could not disconnect cleanly: {}".format(_describe(exc)), file=sys.stderr)
+
+
 async def _write_async(namespace, operation, send):
     client = await _authorized_client(namespace, client_options=WRITE_CLIENT_OPTIONS)
     try:
-        return await operation(client, send)
-    finally:
-        await client.disconnect()
+        result = await operation(client, send)
+    except BaseException:
+        await _disconnect(client)
+        raise
+    await _disconnect(client)
+    return result
 
 
 async def _run_public_command_async(namespace, command, args, kwargs):

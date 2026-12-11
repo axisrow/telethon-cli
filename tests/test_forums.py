@@ -92,6 +92,7 @@ class _FakeTransport:
         self.entity_error = None
         self.resolved = []
         self.disconnected = False
+        self.disconnect_error = None
 
     def send(self, request, ordered=False):
         self.requests.append(request)
@@ -126,6 +127,8 @@ def transport(monkeypatch, tmp_path):
 
     async def disconnect():
         fake.disconnected = True
+        if fake.disconnect_error:
+            raise fake.disconnect_error
 
     def make_client(session, api_id, api_hash, **options):
         # A real client keeps telethon's own request handling in the tested
@@ -245,8 +248,14 @@ def test_writes_need_an_explicitly_selected_account(transport, capsys, argv):
 @pytest.mark.parametrize(
     "answer, message",
     [
-        (lambda request: errors.ChannelsTooMuchError(request), "too many channels"),
-        (lambda request: errors.FloodWaitError(request, capture=30), "A wait of 30 seconds is required"),
+        (
+            lambda request: errors.ChannelsTooMuchError(request),
+            "ChannelsTooMuchError: You have joined too many channels/supergroups",
+        ),
+        (
+            lambda request: errors.FloodWaitError(request, capture=30),
+            "FloodWaitError: A wait of 30 seconds is required",
+        ),
     ],
     ids=["rejected", "flood-wait"],
 )
@@ -334,7 +343,7 @@ def test_accepted_request_without_an_id_is_uncertain(transport, capsys):
     assert len(transport.requests) == 1
 
 
-def test_failure_before_sending_is_an_ordinary_error(transport, capsys):
+def test_failure_while_connecting_is_an_ordinary_error(transport, capsys):
     transport.connect_error = ConnectionError("Connection to Telegram failed 5 time(s)")
 
     code = app.main(CREATE_FORUM)
@@ -344,6 +353,33 @@ def test_failure_before_sending_is_an_ordinary_error(transport, capsys):
     assert captured.out == ""
     assert "`forums create` failed before the request was sent: ConnectionError" in captured.err
     assert transport.requests == []
+
+
+def test_failed_disconnect_does_not_hide_a_confirmed_write(transport, capsys):
+    transport.answers = [_updates(types.UpdateChannel(channel_id=CHANNEL_ID))]
+    transport.disconnect_error = OSError("disk full")
+
+    code = app.main([*CREATE_FORUM, "--output", "json"])
+    captured = capsys.readouterr()
+
+    assert code == 0
+    assert json.loads(captured.out) == {"chat_id": CHAT_ID, "title": "QA forum"}
+    assert captured.err == "Warning: could not disconnect cleanly: OSError: disk full\n"
+
+
+def test_failed_disconnect_does_not_hide_the_original_error(transport, capsys):
+    transport.entity = _channel(forum=False)
+    transport.disconnect_error = OSError("disk full")
+
+    code = app.main([
+        "forums", "create-topic", "--forum", str(CHAT_ID), "--title", "Topic A",
+        *CLIENT_FLAGS, "--session", "qa",
+    ])
+    captured = capsys.readouterr()
+
+    assert code == 2
+    assert "{} is not a forum".format(CHAT_ID) in captured.err
+    assert "Warning: could not disconnect cleanly: OSError: disk full" in captured.err
 
 
 def test_empty_title_is_rejected_without_a_client(transport, capsys):
