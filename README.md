@@ -18,7 +18,7 @@ python -m pip install telethon-cli
 For local development, install the package in editable mode:
 
 ```bash
-python -m pip install -e .
+python -m pip install -e '.[floodgate]'
 ```
 
 Set the required Telethon credentials before running commands. You can export
@@ -82,6 +82,27 @@ python -m pip install 'telethon-cli[proxy]'
 
 Without it the CLI exits with an error instead of silently ignoring the proxy.
 
+### Floodgate
+
+Every command that talks to Telegram sends through the shared Floodgate
+([`telethon-floodgate`](https://github.com/axisrow/telethon-floodgate)): the
+client gets it before it connects, so the connection's own first requests are
+paced like every other one. When the gate asks for a wait, the command sleeps
+it out (up to a minute, reported on stderr) and then continues; a longer wait
+is refused with the time to retry and exit code `2`, and nothing is sent.
+
+The gate lives in memory, so its budgets apply within one command; the next
+command starts with empty windows.
+
+The protection needs one extra dependency:
+
+```bash
+python -m pip install 'telethon-cli[floodgate]'
+```
+
+Without it no request is sent: every command that would contact Telegram exits
+with an error saying so.
+
 On first login, `telethon-cli` can create and store a Telethon session in the
 project automatically. You can create it explicitly:
 
@@ -92,7 +113,7 @@ telethon-cli login
 Typical first-run flow:
 
 ```bash
-python -m pip install -e .
+python -m pip install -e '.[floodgate]'
 telethon-cli login
 telethon-cli users get-me --output json
 ```

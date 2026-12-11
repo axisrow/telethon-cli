@@ -34,6 +34,7 @@ dependencies = [
 
 [project.optional-dependencies]
 proxy = ["python-socks[asyncio]>=2"]
+floodgate = ["telethon-floodgate>=0.1.12"]
 
 [project.urls]
 Homepage = "https://github.com/axisrow/telethon-cli"

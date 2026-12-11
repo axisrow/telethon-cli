@@ -101,6 +101,13 @@ def _command(name, dotted_path):
     return type("Command", (), {"name": name, "dotted_path": dotted_path})
 
 
+@pytest.fixture(autouse=True)
+def _clients_without_a_sender(monkeypatch):
+    """These fakes have no sender for the Floodgate to wrap; it is exercised
+    where the sender is faked on a real client (test_floodgate.py)."""
+    monkeypatch.setattr(runtime, "attach_rpc_gate", lambda *args, **kwargs: None)
+
+
 def test_login_reuses_existing_authorized_session(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     created_clients = []
