@@ -1,15 +1,20 @@
 import asyncio
 import datetime
+import importlib
 import json
+import os
+import sys
+from types import ModuleType
 
 import pytest
 from telethon import TelegramClient, errors
 from telethon.extensions import BinaryReader
+from telethon.network.mtprotosender import RequestState
 from telethon.sessions import MemorySession
 from telethon.tl import types
 from telethon.tl.functions.channels import CreateChannelRequest
 
-from telethon_cli import app, runtime
+from telethon_cli import app, forums, runtime
 
 
 CHANNEL_ID = 1234
@@ -61,6 +66,17 @@ def _created_topic(topic_id, title):
     return _updates(types.UpdateNewChannelMessage(message=service, pts=1, pts_count=1))
 
 
+class _ReconnectableConnection:
+    """A connection telethon would reconnect to without trouble, so that the
+    decision not to reconnect is what the test observes."""
+
+    async def connect(self, timeout=None):
+        return
+
+    async def disconnect(self):
+        return
+
+
 class _FakeTransport:
     """Stands in for telethon's MTProtoSender: every dispatched request is
     recorded and answered from a script (a result, an exception, or a callable
@@ -70,6 +86,7 @@ class _FakeTransport:
         self.answers = []
         self.requests = []
         self.created = []
+        self.senders = []
         self.connect_error = None
         self.entity = None
         self.entity_error = None
@@ -111,9 +128,11 @@ def transport(monkeypatch, tmp_path):
         fake.disconnected = True
 
     def make_client(session, api_id, api_hash, **options):
-        # A real client keeps telethon's own retry and flood-sleep logic in
-        # the tested path; only the session store and the sender are replaced.
+        # A real client keeps telethon's own request handling in the tested
+        # path and yields its real sender for the connection-loss test; only
+        # the session store and the sender are replaced.
         client = TelegramClient(MemorySession(), api_id, api_hash, **options)
+        fake.senders.append(client._sender)
         client._sender = fake
         client.connect = connect
         client.is_user_authorized = _returns(True)
@@ -145,7 +164,9 @@ def test_create_forum_dispatches_one_private_forum_request(transport, capsys):
         None,
     )
     assert not hasattr(request, "username")
-    assert transport.created == [("qa", {"request_retries": 0, "flood_sleep_threshold": 0})]
+    assert transport.created == [
+        ("qa", {"request_retries": 0, "flood_sleep_threshold": 0, "auto_reconnect": False})
+    ]
     assert transport.disconnected is True
 
 
@@ -243,19 +264,25 @@ def test_telegram_rejection_writes_nothing_and_is_not_retried(transport, capsys,
 
 
 @pytest.mark.parametrize(
-    "answer",
+    "answer, cause",
     [
-        lambda request: ConnectionError("Connection to Telegram failed"),
-        asyncio.TimeoutError(),
+        (
+            lambda request: ConnectionError("Connection to Telegram failed"),
+            "ConnectionError: Connection to Telegram failed",
+        ),
+        (asyncio.TimeoutError(), "TimeoutError"),
         # telethon would re-send this six times before giving up on its own.
-        lambda request: errors.RpcCallFailError(request),
-        _CANCELLED,
-        lambda request: KeyboardInterrupt(),
+        (
+            lambda request: errors.RpcCallFailError(request),
+            "ValueError: Request was unsuccessful 1 time(s)",
+        ),
+        (_CANCELLED, "the connection was lost before an answer arrived"),
+        (lambda request: KeyboardInterrupt(), "interrupted after the request was sent"),
     ],
     ids=["connection-lost", "timeout", "server-error", "request-cancelled", "interrupted"],
 )
 def test_unconfirmed_write_is_reported_as_uncertain_and_never_retried(
-    transport, capsys, monkeypatch, answer
+    transport, capsys, monkeypatch, answer, cause
 ):
     monkeypatch.setattr(asyncio, "sleep", _returns(None))
     transport.answers = [answer]
@@ -266,8 +293,33 @@ def test_unconfirmed_write_is_reported_as_uncertain_and_never_retried(
     assert code == 3
     assert captured.out == ""
     assert captured.err.startswith("Uncertain outcome of `forums create`")
+    assert cause in captured.err
     assert "Nothing was retried" in captured.err
     assert len(transport.requests) == 1
+
+
+def test_lost_connection_fails_the_pending_write_instead_of_resending_it(transport):
+    """One level below the CLI fake: telethon's real sender, built by the CLI
+    with the write options, must not requeue a request it already sent."""
+    transport.answers = [_updates(types.UpdateChannel(channel_id=CHANNEL_ID))]
+    assert app.main(CREATE_FORUM) == 0
+    (sender,) = transport.senders
+
+    async def connection_dropped():
+        # The test session has no key yet; a reconnect on a real one would
+        # succeed, so give the sender one to keep that path open.
+        sender.auth_key.key = os.urandom(256)
+        state = RequestState(CreateChannelRequest(title="QA forum", about=""))
+        sender._pending_state[state.msg_id] = state
+        sender._connection = _ReconnectableConnection()
+        sender._user_connected = True
+        await sender._reconnect(ConnectionError("Connection reset by peer"))
+        return state.future
+
+    future = asyncio.run(connection_dropped())
+
+    assert future.done()
+    assert isinstance(future.exception(), ConnectionError)
 
 
 def test_accepted_request_without_an_id_is_uncertain(transport, capsys):
@@ -300,3 +352,39 @@ def test_empty_title_is_rejected_without_a_client(transport, capsys):
     assert code == 2
     assert "The title must not be empty" in capsys.readouterr().err
     assert transport.created == []
+
+
+@pytest.fixture
+def telethon_without_forum_support():
+    """Reloads `forums` the way `app` imports it on an older telethon: the
+    module must import, only the forum commands may be unavailable."""
+    real_types = sys.modules["telethon.tl.types"]
+    sys.modules["telethon.tl.types"] = ModuleType("telethon.tl.types")
+    try:
+        importlib.reload(forums)
+    finally:
+        sys.modules["telethon.tl.types"] = real_types
+    yield
+    importlib.reload(forums)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        CREATE_FORUM,
+        ("forums", "create-topic", "--forum", str(CHAT_ID), "--title", "Topic A", *CLIENT_FLAGS, "--session", "qa"),
+    ],
+    ids=["create", "create-topic"],
+)
+def test_telethon_without_forum_support_disables_only_the_forum_commands(
+    telethon_without_forum_support, transport, capsys, argv
+):
+    code = app.main(argv)
+    captured = capsys.readouterr()
+
+    assert code == 2
+    assert "Forum commands need a telethon with forum topics support" in captured.err
+    assert captured.out == ""
+    assert transport.created == []
+    # The rest of the CLI keeps working with that module imported.
+    assert app.main(["registry", "public", "--output", "json"]) == 0

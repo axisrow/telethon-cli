@@ -187,13 +187,15 @@ telethon-cli forums create-topic --forum -1001234567890 --title "Topic A" --sess
   telethon-cli messages iter-messages --entity -1001234567890 --reply-to 5 --limit 1
   ```
 
-Each write is sent exactly once and nothing is retried automatically. The exit
-code tells a script what happened:
+Each write is sent exactly once and nothing is retried automatically, not
+even by telethon's own reconnect: a connection lost after the request went
+out is reported as uncertain, and one lost before it is an ordinary error to
+run again. The exit code tells a script what happened:
 
 | Exit code | Meaning |
 |---|---|
 | `0` | Created; the ids are on stdout. |
-| `2` | Nothing was written: invalid arguments, no explicitly selected account, or Telegram rejected the request (the message says why). |
+| `2` | Nothing was written: invalid arguments, no explicitly selected account, the connection was lost before the request went out, or Telegram rejected the request (the message says why). |
 | `3` | Uncertain: the request was sent, but Telegram did not confirm it, so the forum or topic may already exist. Check before running the command again. |
 
 ## Schema Drift (temporary)

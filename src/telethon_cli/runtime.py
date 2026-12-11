@@ -245,11 +245,16 @@ async def _invoke_request_with_client(namespace, request):
         await client.disconnect()
 
 
-# Telethon re-sends a request up to `request_retries` times after a 5xx answer
-# and sleeps through short flood waits before sending it again. A write is
-# instead dispatched exactly once and its outcome reported, so both are
+# Telethon on its own re-sends a request: `request_retries` times after a 5xx
+# answer, once more after sleeping through a short flood wait, and again when
+# it reconnects after a dropped connection (`auto_reconnect`). A write is
+# instead dispatched exactly once and its outcome reported, so all three are
 # switched off for write commands.
-WRITE_CLIENT_OPTIONS = {"request_retries": 0, "flood_sleep_threshold": 0}
+WRITE_CLIENT_OPTIONS = {
+    "request_retries": 0,
+    "flood_sleep_threshold": 0,
+    "auto_reconnect": False,
+}
 
 
 def _require_explicit_session(namespace, command):
@@ -264,6 +269,9 @@ def _require_explicit_session(namespace, command):
 
 
 def _describe(exc):
+    if isinstance(exc, asyncio.CancelledError):
+        # What telethon does to a pending request when the connection is lost.
+        return "the connection was lost before an answer arrived"
     return "{}: {}".format(type(exc).__name__, exc)
 
 

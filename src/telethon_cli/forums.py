@@ -6,12 +6,20 @@ Telegram does not confirm is reported instead of retried.
 """
 from telethon.tl.functions import channels as channel_requests
 from telethon.tl.functions import messages as message_requests
-from telethon.tl.functions.channels import CreateChannelRequest
-from telethon.tl.types import MessageActionTopicCreate
 from telethon.utils import get_peer_id
 
 from .errors import CLIError
 from .runtime import run_write
+
+FORUM_SUPPORT_REQUIRED = "Forum commands need a telethon with forum topics support; upgrade it"
+
+try:
+    # Both exist only since telethon learned forum topics; the rest of the CLI
+    # has to keep importing without them.
+    from telethon.tl.functions.channels import CreateChannelRequest
+    from telethon.tl.types import MessageActionTopicCreate
+except ImportError:
+    CreateChannelRequest = MessageActionTopicCreate = None
 
 
 def _title(namespace):
@@ -28,7 +36,7 @@ def _create_topic_request(peer, title):
         request_type = getattr(module, "CreateForumTopicRequest", None)
         if request_type is not None:
             return request_type(peer, title)
-    raise CLIError("The installed telethon cannot create forum topics; upgrade it")
+    raise CLIError(FORUM_SUPPORT_REQUIRED)
 
 
 def _create_forum(title):
@@ -68,10 +76,17 @@ def _create_topic(forum, title):
     return operation
 
 
+def _require_forum_support():
+    if CreateChannelRequest is None:
+        raise CLIError(FORUM_SUPPORT_REQUIRED)
+
+
 def create_forum(namespace):
+    _require_forum_support()
     return run_write(namespace, "forums create", _create_forum(_title(namespace)))
 
 
 def create_topic(namespace):
+    _require_forum_support()
     title = _title(namespace)
     return run_write(namespace, "forums create-topic", _create_topic(namespace.forum, title))
