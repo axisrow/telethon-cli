@@ -35,6 +35,14 @@ def _command(spec):
     )
 
 
+@pytest.fixture(autouse=True)
+def _clients_without_a_sender(monkeypatch):
+    """This fake answers every attribute lookup, the Floodgate's own markers
+    included; the gate is exercised where the sender is faked on a real
+    client (test_floodgate.py)."""
+    monkeypatch.setattr(runtime, "attach_rpc_gate", lambda *args, **kwargs: None)
+
+
 class _MatrixClient:
     def __init__(self, session, api_id, api_hash):
         self.session = session

@@ -26,6 +26,21 @@ try:
 except ImportError:  # pragma: no cover - covered once bootstrap runs
     python_socks = None
 
+# The shared Floodgate. Without it no request is sent, so nothing can be
+# refused by it either.
+try:
+    from telethon_floodgate import (
+        TRANSIENT_FLOOD_WAIT_MAX_SEC,
+        TelegramRateLimitGate,
+        TelegramRateLimitedError,
+        attach_rpc_gate,
+    )
+
+    _GATE_ERRORS = (TelegramRateLimitedError,)
+except ImportError:  # pragma: no cover - covered once bootstrap runs
+    TelegramRateLimitGate = attach_rpc_gate = TRANSIENT_FLOOD_WAIT_MAX_SEC = None
+    _GATE_ERRORS = ()
+
 
 NO_AUTO_CONNECT_METHODS = frozenset({
     "connect",
@@ -57,7 +72,11 @@ async def _maybe_await(value):
 
 def _run(value):
     if inspect.isawaitable(value):
-        return asyncio.run(value)
+        try:
+            return asyncio.run(value)
+        except _GATE_ERRORS as exc:
+            # Refused here, before anything was sent.
+            raise CLIError("Floodgate: {}".format(exc)) from exc
     return value
 
 
@@ -159,13 +178,44 @@ def _proxy_arg(proxy_spec):
     return (split.scheme, split.hostname, split.port, True, username, password)
 
 
+async def _gate_sleep(seconds):
+    print("Floodgate: waiting {:.0f}s before the next Telegram request".format(seconds), file=sys.stderr)
+    await asyncio.sleep(seconds)
+
+
+def _attach_floodgate(client, account):
+    """Puts the shared Floodgate in front of every request ``client`` sends.
+
+    Runs before the client connects, so its first request is gated like every
+    other one. The gate lives in memory: each CLI process starts with empty
+    windows. A wait it asks for is slept through while the shared policy calls
+    it transient and refused otherwise (see ``_run``) instead of being sent.
+    The account's buckets are keyed by its session.
+    """
+    if TelegramRateLimitGate is None:
+        raise CLIError(
+            "telethon-floodgate is not installed, and no request is sent without Floodgate "
+            "protection. Install it with: pip install 'telethon-cli[floodgate]'"
+        )
+    try:
+        attach_rpc_gate(client, TelegramRateLimitGate(), account,
+                        gate_wait_max_sec=TRANSIENT_FLOOD_WAIT_MAX_SEC, sleep=_gate_sleep)
+    except Exception as exc:
+        raise CLIError(
+            "Floodgate protection could not be initialized ({}: {}), and no request is "
+            "sent without it.".format(type(exc).__name__, exc)
+        ) from exc
+
+
 def create_client(namespace, **client_options):
     config = load_client_config(namespace)
     _ensure_session_directory(config.session)
     kwargs = {}
     if config.proxy:
         kwargs["proxy"] = _proxy_arg(config.proxy)
-    return TelegramClient(config.session, config.api_id, config.api_hash, **kwargs, **client_options)
+    client = TelegramClient(config.session, config.api_id, config.api_hash, **kwargs, **client_options)
+    _attach_floodgate(client, config.session)
+    return client
 
 
 async def _authorized_client(namespace, *, allow_interactive_login=True, client_options=None):
@@ -289,7 +339,11 @@ def run_write(namespace, command, operation):
 
     async def send(client, request):
         state["sent"] = True
-        return await client(request)
+        try:
+            return await client(request)
+        except _GATE_ERRORS:
+            state["sent"] = False  # the Floodgate refused it: nothing left the client
+            raise
 
     def uncertain(cause):
         return UncertainOutcomeError(
