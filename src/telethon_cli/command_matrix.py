@@ -90,6 +90,8 @@ PUBLIC_COMMAND_MATRIX = (
     _spec("chats", "kick-participant", MODE_EXCLUDED_LIVE, "none", "none", "destructive-membership-state"),
     _spec("chats", "get-permissions", MODE_MOCKED, "none", "none", "requires-chat-fixture"),
     _spec("chats", "get-stats", MODE_MOCKED, "none", "none", "requires-channel-stats"),
+    _spec("chats", "add-member", MODE_EXCLUDED_LIVE, "none", "none", "mutates-membership-state"),
+    _spec("chats", "export-invite", MODE_EXCLUDED_LIVE, "none", "none", "creates-invite-link"),
     _spec("updates", "set-receive-updates", MODE_MOCKED, "none", "none", "mutates-session-update-state"),
     _spec("updates", "run-until-disconnected", MODE_MOCKED, "none", "none", "long-running-loop"),
     _spec("updates", "on", MODE_MOCKED, "none", "none", "callback-registration"),
