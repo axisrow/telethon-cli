@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from .chats import add_member, export_invite
 
 PUBLIC_GROUP_SPECS = (
     ("auth", "telethon.client.auth", "AuthMethods"),
@@ -31,6 +32,18 @@ class PublicCommand:
     dotted_path: str
     signature: inspect.Signature
     summary: str
+    # A hand-written write (``CURATED_WRITES``): ``app`` runs it through
+    # ``runtime.run_write`` instead of calling a method of the client.
+    write: bool = False
+
+
+# Hand-written writes that are public commands of their group, listed by
+# ``registry public`` like a reflected one: the flags come from the signature
+# and the help from the docstring.
+CURATED_WRITES = (
+    ("chats", add_member),
+    ("chats", export_invite),
+)
 
 
 @dataclass(frozen=True)
@@ -43,6 +56,18 @@ class CallableRecord:
 def _summary(obj):
     doc = inspect.getdoc(obj) or ""
     return doc.splitlines()[0] if doc else ""
+
+
+def _command(group, name, dotted_path, member, write=False):
+    return PublicCommand(
+        group=group,
+        name=name,
+        cli_name=name.replace("_", "-"),
+        dotted_path=dotted_path,
+        signature=inspect.signature(member),
+        summary=_summary(member),
+        write=write,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -59,16 +84,11 @@ def discover_public_commands():
             if not callable(member):
                 continue
 
-            commands.append(
-                PublicCommand(
-                    group=group,
-                    name=name,
-                    cli_name=name.replace("_", "-"),
-                    dotted_path="{}.{}.{}".format(module_name, class_name, name),
-                    signature=inspect.signature(member),
-                    summary=_summary(member),
-                )
-            )
+            commands.append(_command(group, name, "{}.{}.{}".format(module_name, class_name, name), member))
+    commands.extend(
+        _command(group, member.__name__, "{}.{}".format(member.__module__, member.__name__), member, write=True)
+        for group, member in CURATED_WRITES
+    )
     return tuple(commands)
 
 

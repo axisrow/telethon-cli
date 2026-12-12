@@ -7,14 +7,14 @@ import sys
 from types import ModuleType
 
 import pytest
-from telethon import TelegramClient, errors
+from telethon import errors
 from telethon.extensions import BinaryReader
 from telethon.network.mtprotosender import RequestState
-from telethon.sessions import MemorySession
 from telethon.tl import types
 from telethon.tl.functions.channels import CreateChannelRequest
 
-from telethon_cli import app, forums, runtime
+from conftest import _CANCELLED, _returns
+from telethon_cli import app, forums
 
 
 CHANNEL_ID = 1234
@@ -22,14 +22,6 @@ CHAT_ID = -(10**12 + CHANNEL_ID)  # the marked id every telethon-cli command acc
 CLIENT_FLAGS = ("--api-id", "12345", "--api-hash", "0123456789abcdef0123456789abcdef")
 CREATE_FORUM = ("forums", "create", "--title", "QA forum", *CLIENT_FLAGS, "--session", "qa")
 DATE = datetime.datetime(2026, 1, 1)
-_CANCELLED = object()
-
-
-def _returns(value):
-    async def call(*args, **kwargs):
-        return value
-
-    return call
 
 
 def _channel(forum=True):
@@ -75,77 +67,6 @@ class _ReconnectableConnection:
 
     async def disconnect(self):
         return
-
-
-class _FakeTransport:
-    """Stands in for telethon's MTProtoSender: every dispatched request is
-    recorded and answered from a script (a result, an exception, or a callable
-    that takes the request)."""
-
-    def __init__(self):
-        self.answers = []
-        self.requests = []
-        self.created = []
-        self.senders = []
-        self.connect_error = None
-        self.entity = None
-        self.entity_error = None
-        self.resolved = []
-        self.disconnected = False
-        self.disconnect_error = None
-
-    def send(self, request, ordered=False):
-        self.requests.append(request)
-        future = asyncio.get_running_loop().create_future()
-        answer = self.answers.pop(0)
-        if callable(answer):
-            answer = answer(request)
-        if answer is _CANCELLED:
-            future.cancel()
-        elif isinstance(answer, BaseException):
-            future.set_exception(answer)
-        else:
-            future.set_result(answer)
-        return future
-
-
-@pytest.fixture
-def transport(monkeypatch, tmp_path):
-    """Routes the CLI onto a real TelegramClient whose sender is the fake."""
-    monkeypatch.chdir(tmp_path)
-    fake = _FakeTransport()
-
-    async def connect():
-        if fake.connect_error:
-            raise fake.connect_error
-
-    async def get_entity(entity):
-        fake.resolved.append(entity)
-        if fake.entity_error:
-            raise fake.entity_error
-        return fake.entity
-
-    async def disconnect():
-        fake.disconnected = True
-        if fake.disconnect_error:
-            raise fake.disconnect_error
-
-    def make_client(session, api_id, api_hash, **options):
-        # A real client keeps telethon's own request handling in the tested
-        # path and yields its real sender for the connection-loss test; only
-        # the session store and the sender are replaced.
-        client = TelegramClient(MemorySession(), api_id, api_hash, **options)
-        fake.senders.append(client._sender)
-        client._sender = fake
-        client.connect = connect
-        client.is_user_authorized = _returns(True)
-        client.get_entity = get_entity
-        client.disconnect = disconnect
-        fake.created.append((session, options))
-        return client
-
-    monkeypatch.setattr(runtime, "TelegramClient", make_client)
-    return fake
 
 
 def test_create_forum_dispatches_one_private_forum_request(transport, capsys):

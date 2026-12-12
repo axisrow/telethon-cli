@@ -14,7 +14,14 @@ from .errors import CLIError, UncertainOutcomeError
 from .forums import create_forum, create_topic
 from .registry import discover_project_callables, discover_public_commands
 from .resolver import import_dotted_path
-from .runtime import login, logout, run_project_call, run_public_command
+from .runtime import (
+    _validate_call,
+    login,
+    logout,
+    run_project_call,
+    run_public_command,
+    run_write,
+)
 from .schema import _handle_schema_patch, _handle_schema_status, auto_apply_override
 from .serialization import parse_cli_value, parse_json_input, render_output
 from .settings import (
@@ -112,7 +119,15 @@ def _merge_flag_arguments(namespace, kwargs, parameter_names):
 def _handle_public_command(namespace):
     args, kwargs = _load_call_arguments(namespace)
     _merge_flag_arguments(namespace, kwargs, namespace.parameter_names)
-    return run_public_command(namespace, namespace.public_command, args, kwargs)
+    command = namespace.public_command
+    if command.write:
+        # A curated write: its flags build the operation, and `run_write`
+        # dispatches it once on an explicitly selected account.
+        target = import_dotted_path(command.dotted_path)
+        _validate_call(target, args, kwargs, command.dotted_path)
+        operation = target(*args, **kwargs)
+        return run_write(namespace, "{} {}".format(command.group, command.cli_name), operation)
+    return run_public_command(namespace, command, args, kwargs)
 
 
 def _handle_call(namespace):
