@@ -293,11 +293,17 @@ def build_parser():
             parameter_names = []
             for param in _iter_signature_parameters(command.signature):
                 parameter_names.append(param.name)
+                # A curated write takes a str parameter as raw text (`forums
+                # create --title` does the same): a link named "null" or "2026"
+                # is a name, not JSON. Reflected commands keep JSON values.
+                takes_text = command.write and (
+                    param.annotation is str or str in getattr(param.annotation, "__args__", ())
+                )
                 command_parser.add_argument(
                     "--{}".format(param.name.replace("_", "-")),
                     dest="param_{}".format(param.name),
                     default=MISSING,
-                    type=parse_cli_value,
+                    type=str if takes_text else parse_cli_value,
                 )
 
             command_parser.set_defaults(

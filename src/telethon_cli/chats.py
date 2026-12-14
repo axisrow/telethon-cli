@@ -7,6 +7,8 @@ commands, so the account is selected explicitly, the request is dispatched
 exactly once, and an outcome Telegram does not confirm is reported instead
 of retried (``runtime.run_write``).
 """
+from typing import Optional
+
 from telethon.tl.functions import channels as channel_requests
 from telethon.tl.functions import messages as message_requests
 from telethon.tl.types import InputPeerChannel, InputPeerChat
@@ -52,10 +54,13 @@ def add_member(entity, user):
     return operation
 
 
-def export_invite(entity, title=None, expire_date=None, usage_limit=None):
+def export_invite(entity, title: Optional[str] = None, expire_date=None, usage_limit=None):
     """Exports a new invite link of a basic group, a supergroup or a channel."""
     # Refused here, while nothing was sent: telethon would fail to serialize
-    # these only while sending the request.
+    # these only while sending the request. The `--title` flag itself arrives
+    # as raw text — `app` reads that from the annotation, so a link named
+    # "null" or "2026" is a name — and only `--kwargs-json` can carry a title
+    # that is not text.
     if title is not None and type(title) is not str:
         raise CLIError("--title must be text, not {!r}".format(title))
     for name, value in (("expire-date", expire_date), ("usage-limit", usage_limit)):

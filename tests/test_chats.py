@@ -6,6 +6,7 @@ from telethon import errors
 from telethon.tl import types
 
 from telethon_cli import app
+from telethon_cli.runtime import CHAT_WRITE_OPERATIONS, DEFAULT_RPC_OPERATIONS
 
 
 GROUP_ID = 4321
@@ -55,24 +56,26 @@ def selected_account(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "chat, peer, request_name, fields",
+    "chat, peer, request_name, encoded, fields",
     [
         (
             CHANNEL,
             CHANNEL_PEER,
             "InviteToChannelRequest",
+            52,
             {"channel": types.InputChannel(CHANNEL_ID, 777), "users": [types.InputUser(MEMBER_ID, 555)]},
         ),
         (
             GROUP,
             GROUP_PEER,
             "AddChatUserRequest",
+            36,
             {"chat_id": GROUP_ID, "user_id": types.InputUser(MEMBER_ID, 555), "fwd_limit": 0},
         ),
     ],
     ids=["channel-or-supergroup", "basic-group"],
 )
-def test_add_member_sends_the_request_of_the_chat_type(transport, capsys, chat, peer, request_name, fields):
+def test_add_member_sends_the_request_of_the_chat_type(transport, capsys, chat, peer, request_name, encoded, fields):
     transport.input_peers = {chat: peer, "qa_bot": MEMBER}
     transport.answers = [_invited()]
 
@@ -88,6 +91,9 @@ def test_add_member_sends_the_request_of_the_chat_type(transport, capsys, chat, 
     ]
     (request,) = transport.requests
     assert type(request).__name__ == request_name
+    # The encoded bytes prove that what the flags let through serializes
+    # (telethon encodes inside its sender, which the fake stands in for).
+    assert len(bytes(request)) == encoded
     assert {name: getattr(request, name) for name in fields} == fields
     assert json.loads(captured.out) == {"_": "Updates", "updates": [], "users": [], "chats": [], "date": "2026-01-01 00:00:00", "seq": 0}
 
@@ -155,6 +161,10 @@ def test_export_invite_sends_one_request_with_the_flags(transport, capsys, chat,
     (request,) = transport.requests
     assert type(request).__name__ == "ExportChatInviteRequest"
     assert (request.peer, request.title, request.expire_date, request.usage_limit) == (peer, "QA", 1800000000, 5)
+    # The encoded length, per chat type: proof that what the flags let
+    # through serializes (telethon encodes inside its sender, which the
+    # fake stands in for).
+    assert len(bytes(request)) == (40 if peer is CHANNEL_PEER else 32)
     assert request.request_needed is None
     exported = json.loads(captured.out)
     assert (exported["_"], exported["link"], exported["usage_limit"]) == ("ChatInviteExported", LINK, 5)
@@ -170,26 +180,40 @@ def test_export_invite_without_limits_exports_a_link_that_never_expires(transpor
     assert code == 0
     (request,) = transport.requests
     assert (request.title, request.expire_date, request.usage_limit) == (None, None, None)
+    assert len(bytes(request)) == 28
     assert json.loads(captured.out)["permanent"] is True
 
 
 @pytest.mark.parametrize(
-    "flag, value, message",
+    "payload, message",
     [
-        ("--title", "5", "--title must be text, not 5"),
-        ("--expire-date", "true", "--expire-date must be a 32-bit integer, not True"),
-        ("--usage-limit", "abc", "--usage-limit must be a 32-bit integer, not 'abc'"),
-        ("--usage-limit", "99999999999", "--usage-limit must be a 32-bit integer, not 99999999999"),
+        ('{"title": 5}', "--title must be text, not 5"),
+        ('{"expire_date": true}', "--expire-date must be a 32-bit integer, not True"),
+        ('{"usage_limit": "abc"}', "--usage-limit must be a 32-bit integer, not 'abc'"),
+        ('{"usage_limit": 99999999999}', "--usage-limit must be a 32-bit integer, not 99999999999"),
     ],
 )
-def test_flag_telegram_cannot_take_is_refused_without_a_client(transport, capsys, flag, value, message):
-    code = app.main(_argv("export-invite", (), CHANNEL, flag, value))
+def test_flag_telegram_cannot_take_is_refused_without_a_client(transport, capsys, payload, message):
+    code = app.main(_argv("export-invite", (), CHANNEL, "--kwargs-json", payload))
 
     assert code == 2
     captured = capsys.readouterr()
     assert captured.err == message + "\n"
     assert captured.out == ""
     assert transport.created == []
+
+
+def test_title_is_taken_as_text_not_json(transport, capsys):
+    transport.input_peers = {CHANNEL: CHANNEL_PEER}
+    transport.answers = [_link(title="null")]
+
+    code = app.main(_argv("export-invite", (), CHANNEL, "--title", "null"))
+    captured = capsys.readouterr()
+
+    assert code == 0
+    (request,) = transport.requests
+    assert request.title == "null"
+    assert json.loads(captured.out)["title"] == "null"
 
 
 @WRITES
@@ -217,3 +241,10 @@ def test_writes_need_an_explicitly_selected_account(transport, capsys, monkeypat
     assert captured.out == ""
     assert transport.created == []
     assert transport.requests == []
+
+
+def test_gate_rows_do_not_shadow_the_operations_floodgate_prices():
+    """A row in `CHAT_WRITE_OPERATIONS` is dropped once a Floodgate release
+    prices the request itself: a row that shadows Floodgate's own would
+    silently override it. This fails on the release that registers one."""
+    assert not CHAT_WRITE_OPERATIONS.keys() & DEFAULT_RPC_OPERATIONS.keys()
