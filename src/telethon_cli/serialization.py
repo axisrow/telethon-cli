@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .errors import CLIError
 from .resolver import import_dotted_path
+from .runtime import refuse_client
 from .settings import ensure_developer_mode_enabled
 
 try:
@@ -25,10 +26,14 @@ def _call_from_spec(spec):
         raise CLIError("$call kwargs must decode to an object")
 
     target = import_dotted_path(spec["path"], project_only=False)
+    # No client exists outside create_client, whichever way it is asked for.
+    refuse_client(target, "`$call`")
     try:
         result = target(*args, **kwargs)
     except (AttributeError, ImportError, TypeError, ValueError) as exc:
         raise CLIError("Failed to materialize '$call' for '{}': {}".format(spec["path"], exc)) from exc
+
+    refuse_client(result, "`$call`")
 
     if inspect.isawaitable(result):
         raise CLIError("Awaitable '$call' values are not supported in JSON payloads")
