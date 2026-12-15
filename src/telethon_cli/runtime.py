@@ -320,12 +320,13 @@ def _prompt(label, *, secret=False):
     return sys.stdin.readline().strip()
 
 
-async def _second_factor_password(namespace, password, command_line):
-    """The 2FA password of a login telethon stopped with
+def _second_factor_password(namespace, password, command_line):
+    """The 2FA password of a login telethon stopped at
     ``SessionPasswordNeededError``: the one the command was given, the
     client's ``--2fa-password``, or a prompt where there is a terminal.
     Without one the login stops here, with the next step and exit code 2;
-    the login code is never asked for again (issue #33)."""
+    the login code is never asked for again (issue #33). ``auth start`` asks
+    for it through the same step."""
     if not password:
         password = load_client_config(namespace).password
     if not password:
@@ -366,18 +367,12 @@ async def _authorize_client(client, namespace):
     except Exception as exc:
         if SessionPasswordNeededError is None or not isinstance(exc, SessionPasswordNeededError):
             raise
-        password = await _second_factor_password(namespace, None, "`telethon-cli login`")
+        password = _second_factor_password(namespace, None, "`telethon-cli login`")
         await client.sign_in(password=password)
 
     if not await client.is_user_authorized():
         raise CLIError("Telegram login failed")
     return client
-
-
-def _ask_password():
-    """Stands in for telethon's own 2FA prompt of ``start``, which reads stdin
-    even where there is none: this one needs a terminal (issue #34)."""
-    return _prompt("Telegram 2FA password: ", secret=True)
 
 
 def _email_code(email):
@@ -505,7 +500,7 @@ async def _call(namespace, client, command, method, args, kwargs):
                 raise
             # The code was accepted, or the QR was scanned, and the account
             # has 2FA: on with the password, inside the same handling.
-            result = await client.sign_in(password=await _second_factor_password(
+            result = await client.sign_in(password=_second_factor_password(
                 namespace, kwargs.get("password"), _command_line(command)))
     except PasswordHashInvalidError as exc:
         raise CLIError(
@@ -544,25 +539,37 @@ async def _auth_start(namespace, client, command, args, kwargs):
 
     ``start`` returns the client and prints its dialogue and its "Signed in"
     line to stdout, none of which is a result the CLI can output: here the
-    dialogue goes to stderr, and stdout keeps the one result. Without a
-    terminal, a callback or a bot token, ``start`` would send the login code
-    and only then fail reading it, so a session that is not signed in is
-    refused first. A session that is signed in already is left as it is: the
-    result and a line on stderr say that nothing was signed in."""
+    dialogue goes to stderr, and stdout keeps the one result. Wherever the
+    phone or the code is not given, telethon reads it with ``input()``: a
+    session that is not signed in is refused before any code is sent unless
+    what was given answers both, or there is a terminal to answer. A session
+    that is signed in already is left as it is: the result and a line on
+    stderr say that nothing was signed in."""
     given = inspect.signature(client.start).bind(*args, **kwargs).arguments
     reused = await client.is_user_authorized()
-    if not (reused or given.get("bot_token") or given.get("code_callback") is not None
-            or sys.stdin.isatty()):
+    # A bot token needs neither; the phone as given is not asked for; the code
+    # comes from a callback instead of telethon's own prompt.
+    answered = given.get("bot_token") or (
+        "phone" in given and callable(given.get("code_callback")))
+    if not (reused or answered or sys.stdin.isatty()):
+        asked = [word for word, has in (
+            ("phone number", "phone" in given),
+            ("login code", callable(given.get("code_callback"))),
+        ) if not has]
         raise CLIError(
-            "{} needs the login code read from a terminal, and there is none: the session is "
-            "not signed in, and neither `--code-callback` nor a bot token was given. No code "
-            "was sent. Run it in a terminal, or sign in without one: `telethon-cli login "
-            "--bot-token <token>`, or `auth send-code-request --phone ...` and then `auth "
-            "sign-in --phone ... --code ... --phone-code-hash ...` (README, \"Signing in\")."
-            .format(_command_line(command))
+            "{} would read the {} from a terminal, and there is none: the session is not "
+            "signed in. No code was sent. Without a terminal, `auth start` signs in with "
+            "`--bot-token`, or with `--phone` and a `--code-callback` that reads the code "
+            "without a terminal. Or run it in a terminal, or sign in step by step: "
+            "`telethon-cli auth send-code-request --phone ...` and then `auth sign-in "
+            "--phone ... --code ... --phone-code-hash ...` (README, \"Signing in\")."
+            .format(_command_line(command), " and the ".join(asked))
         )
     if "password" not in given:
-        kwargs = dict(kwargs, password=load_client_config(namespace).password or _ask_password)
+        # telethon's own 2FA prompt reads stdin even where there is none; this
+        # one asks a terminal and, without one, names the next step.
+        kwargs = dict(kwargs, password=load_client_config(namespace).password or (
+            lambda: _second_factor_password(namespace, None, _command_line(command))))
     try:
         # telethon's dialogue and its "Signed in" line are not the result.
         with contextlib.redirect_stdout(sys.stderr):
@@ -570,6 +577,12 @@ async def _auth_start(namespace, client, command, args, kwargs):
     except ValueError as exc:
         # telethon's own argument errors, e.g. a phone and a bot token together
         raise CLIError("{}: {}".format(_command_line(command), exc)) from exc
+    except EOFError:
+        # A prompt, or a callback of the user's, read an answer and stdin was empty.
+        raise CLIError(
+            "{} read an answer and stdin ended: nothing more was sent".format(
+                _command_line(command))
+        ) from None
     except PasswordHashInvalidError as exc:
         raise CLIError(
             "Telegram rejected the 2FA password given to {}".format(_command_line(command))

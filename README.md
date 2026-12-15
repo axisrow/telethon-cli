@@ -237,8 +237,9 @@ last code request in memory, for the client that made it, and that client is
 gone by the next command. `auth sign-in --phone …` on its own has the code
 sent, like `auth send-code-request`.
 
-**With two-step verification.** On an account with 2FA, the sign-in above and
-`auth qr-login` stop where Telethon asks for the password. The command goes on
+**With two-step verification.** On an account with 2FA, the sign-in above,
+`auth qr-login` and `auth start` stop where Telethon asks for the password. The
+command goes on
 with the `--password` it was given, with `--2fa-password` (or `TG_PASSWORD`),
 or with a prompt where there is a terminal. With none of these it exits with
 `2` and names the next step. The same call finishes the login from a script;
@@ -259,10 +260,13 @@ this run signed it in (abridged):
 {"authorized": true, "signed_in": true, "session": "/project/.telethon-cli/session", "user": {"_": "User", "id": 123456789}}
 ```
 
-Without a terminal, `auth start` signs in only what needs no answer — a bot
-token, or a session that is signed in already — and for a session that is not
-signed in it exits with `2` before any code is sent, instead of sending a code
-it cannot read. Give it a bot token, or use the sequences above.
+Wherever the phone number or the code is not given, `auth start` reads it
+with Telethon's own prompt, so without a terminal it signs in only what asks
+nothing by hand: a bot token, a session that is signed in already, or `--phone`
+together with a `--code-callback` that reads the code without a terminal.
+Anything else on a session that is not signed in exits with `2` before any
+code is sent, instead of sending a code it cannot read. Without a terminal,
+give it a bot token, or use the sequences above.
 
 **A session that is signed in already is never switched to another account.**
 `login --bot-token …`, `auth start --bot-token …` and `auth sign-in

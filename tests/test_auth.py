@@ -7,12 +7,13 @@ import argparse
 import asyncio
 import builtins
 import json
+import os
 
 import pytest
 from telethon import errors, types
 from telethon.client.auth import AuthMethods
 
-from telethon_cli import app, runtime
+from telethon_cli import app, runtime, serialization
 from telethon_cli.errors import CLIError
 
 
@@ -721,18 +722,72 @@ def test_auth_start_with_a_bot_token_keeps_the_account_of_a_signed_in_session(
     assert created[0].sign_in_calls == [] and "123:ABC-DEF" not in out + err
 
 
-@pytest.mark.parametrize("arguments", [[], ["--phone", PHONE]])
+# A callable a flag can carry (developer mode): any that answers without a
+# terminal will do for the tests.
+CODE_CALLBACK = '{"$ref": "os.getcwd"}'
+
+
+@pytest.mark.parametrize("arguments, asked", [
+    ([], "phone number and the login code"),
+    (["--phone", PHONE], "login code"),
+    (["--code-callback", CODE_CALLBACK], "phone number"),
+])
 def test_auth_start_without_a_terminal_sends_no_code(
-        monkeypatch, capsys, project_root, arguments):
-    """telethon's `start` would send the code and only then fail reading it."""
+        monkeypatch, capsys, project_root, arguments, asked):
+    """telethon's `start` would send the code and only then fail reading what
+    it reads by hand: the phone number and the code, wherever they are not
+    given. A code callback answers the code only (review of PR #64)."""
     created = _start_clients(monkeypatch)
     _no_terminal(monkeypatch)
+    monkeypatch.setattr(serialization, "ensure_developer_mode_enabled", lambda _feature_name: None)
 
     code, out, err = _cli(capsys, "auth", "start", *arguments)
 
     assert (code, out) == (2, "")
+    assert "would read the {} from a terminal".format(asked) in err
     assert "No code was sent" in err and "auth send-code-request" in err
-    assert created[0].send_code_calls == []
+    # Not one request: no code was asked for, and nothing was signed in.
+    assert (created[0].send_code_calls, created[0].sign_in_calls) == ([], [])
+
+
+def test_auth_start_with_a_phone_and_a_code_callback_needs_no_terminal(
+        monkeypatch, capsys, project_root):
+    """The sign-in by phone that asks nothing by hand: both answers are given."""
+    created = _start_clients(monkeypatch)
+    _no_terminal(monkeypatch)
+    monkeypatch.setattr(serialization, "ensure_developer_mode_enabled", lambda _feature_name: None)
+
+    code, out, _err = _cli(
+        capsys, "auth", "start", "--phone", PHONE, "--code-callback", CODE_CALLBACK)
+
+    assert code == 0
+    assert json.loads(out)["signed_in"] is True
+    # A phone given as text reaches telethon's methods as it was typed.
+    assert (created[0].send_code_calls, created[0].sign_in_calls) == (
+        [PHONE], [{"phone": PHONE, "code": os.getcwd()}])
+
+
+@pytest.mark.parametrize("where", ["--2fa-password", "neither"])
+def test_auth_start_by_callback_reaching_2fa_without_a_terminal_names_the_next_step(
+        monkeypatch, capsys, project_root, where):
+    """The 2FA step of `start` is the one `sign-in` and `qr-login` take: the
+    password given, or exit 2 naming `auth sign-in --password` — not a generic
+    refusal after the code was accepted."""
+    created = _start_clients(monkeypatch, client_class=_TwoStepStartClient)
+    _no_terminal(monkeypatch)
+    monkeypatch.setattr(serialization, "ensure_developer_mode_enabled", lambda _feature_name: None)
+
+    code, out, err = _cli(
+        capsys, "auth", "start", "--phone", PHONE, "--code-callback", CODE_CALLBACK,
+        *((where, "s3cret") if where == "--2fa-password" else ()))
+
+    if where == "--2fa-password":
+        assert code == 0
+        assert created[0].sign_in_calls[-1] == {"phone": PHONE, "password": "s3cret"}
+    else:
+        assert (code, out) == (2, "")
+        assert "auth sign-in --password" in err
+        assert created[0].sign_in_calls == [{"phone": PHONE, "code": os.getcwd()}]
 
 
 def test_auth_start_with_a_phone_and_a_bot_token_is_refused_not_a_traceback(
@@ -744,6 +799,27 @@ def test_auth_start_with_a_phone_and_a_bot_token_is_refused_not_a_traceback(
 
     assert (code, out) == (2, "")
     assert "Both a phone and a bot token" in err
+
+
+def test_auth_start_whose_answer_ends_on_an_empty_stdin_is_refused_not_a_traceback(
+        monkeypatch, capsys, project_root):
+    """A callback of the user's reads stdin where it is empty, or a terminal
+    is closed at a prompt: the login stops with a `CLIError`, exit code 2."""
+    created = _start_clients(monkeypatch)
+    _no_terminal(monkeypatch)
+
+    def read_the_code():
+        raise EOFError
+
+    with pytest.raises(CLIError, match="auth start. read an answer and stdin ended"):
+        runtime.run_public_command(
+            _namespace(), argparse.Namespace(
+                name="start", group="auth", cli_name="start",
+                dotted_path="telethon.client.auth.AuthMethods.start"),
+            [], {"phone": PHONE, "code_callback": read_the_code})
+
+    # The code had been sent for; nothing was signed in.
+    assert (created[0].send_code_calls, created[0].sign_in_calls) == ([PHONE], [])
 
 
 @pytest.mark.parametrize("where", ["--password", "--2fa-password"])
