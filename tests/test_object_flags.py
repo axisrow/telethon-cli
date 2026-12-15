@@ -250,13 +250,103 @@ def test_an_album_takes_one_list_of_entities_per_file(monkeypatch, transport, ca
     _serialized(transport)
 
 
-def test_a_list_of_lists_for_a_single_message_is_refused(monkeypatch, transport, capsys):
-    code, captured = _run(
-        monkeypatch, capsys, "messages", "send-message", "--entity", "me", "--message", "x",
-        "--formatting-entities", json.dumps([[BOLD]]))
+def _entities_per_file(request):
+    return [[type(entity).__name__ for entity in media.entities or []] for media in request.multi_media]
+
+
+def test_telethon_cannot_serialize_one_list_per_file_for_a_single_file():
+    """Why the nested form is refused for one file: telethon puts it into the
+    request as it is, and the wire refuses it, after the client has connected."""
+    transport = _FakeTransport()
+    transport.answers = [_sent()]
+
+    asyncio.run(_offline_client(transport).send_file(
+        "me", types.InputMediaDice(emoticon="x"), caption="c",
+        formatting_entities=[[types.MessageEntityBold(0, 1)]]))
+
+    (request,) = transport.requests
+    assert isinstance(request, SendMediaRequest)
+    with pytest.raises(TypeError, match="a TLObject was expected"):
+        bytes(request)
+
+
+ALBUM = ("--file", json.dumps([json.loads(DICE)] * 2))
+
+
+@pytest.mark.parametrize(
+    "group, name, before, payload",
+    [
+        ("uploads", "send-file", ("--file", DICE, "--caption", "c"), ("--formatting-entities",)),
+        ("uploads", "send-file", (), ("--kwargs-json",)),
+        ("messages", "send-message", ("--message", "x", "--file", DICE), ("--formatting-entities",)),
+        ("messages", "send-message", ("--message", "x"), ("--formatting-entities",)),
+        ("messages", "edit-message", ("--message", "5", "--text", "x"), ("--formatting-entities",)),
+    ],
+    ids=["send-file", "send-file from JSON", "send-message with a file",
+         "send-message without a file", "edit-message"],
+)
+def test_one_list_per_file_is_refused_where_there_is_one_file(
+        monkeypatch, transport, capsys, group, name, before, payload):
+    transport.input_peers = SELF
+    nested = json.dumps([[BOLD]])
+    arguments = payload + ((nested,) if payload[0] == "--formatting-entities" else (
+        '{"file": ' + DICE + ', "formatting_entities": ' + nested + '}',))
+
+    code, captured = _run(monkeypatch, capsys, group, name, "--entity", "me", *before, *arguments)
 
     assert (code, transport.created, transport.requests) == (2, [], [])
-    assert "--formatting-entities" in captured.err
+    assert "--formatting-entities" in captured.err and "Traceback" not in captured.err
+    if name == "edit-message":
+        # No album there: its annotation takes the flat list only.
+        assert "must be a list of telethon.tl.types.TypeMessageEntity objects" in captured.err
+    else:
+        assert "takes one flat list of entities in --formatting-entities" in captured.err
+        assert "Nothing was sent" in captured.err
+
+
+def test_send_message_with_an_album_takes_one_list_per_file(monkeypatch, transport, capsys):
+    """`send_message` hands its entities on to `send_file`, which reads one
+    list per file for an album: its annotation names the flat list only."""
+    transport.input_peers = SELF
+    transport.answers = [_sent()]
+
+    code, captured = _run(
+        monkeypatch, capsys, "messages", "send-message", "--entity", "me", "--message", "x",
+        *ALBUM, "--formatting-entities", json.dumps([[BOLD]]))
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert isinstance(request, SendMultiMediaRequest)
+    assert _entities_per_file(request) == [["MessageEntityBold"], []]
+    _serialized(transport)
+
+
+def test_a_flat_list_for_an_album_is_one_list_for_the_whole_album(monkeypatch, transport, capsys):
+    """Telethon's own reading: it wraps a flat list into one list, which goes
+    to one file, not to each. That is why the help says "for one file"."""
+    transport.input_peers = SELF
+    transport.answers = [_sent()]
+
+    code, captured = _run(
+        monkeypatch, capsys, "uploads", "send-file", "--entity", "me", *ALBUM,
+        "--caption", '["a", "b"]', "--formatting-entities", json.dumps([BOLD]))
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert sorted(_entities_per_file(request)) == [[], ["MessageEntityBold"]]
+    _serialized(transport)
+
+
+@pytest.mark.parametrize("group, name", [("uploads", "send-file"), ("messages", "send-message")])
+def test_help_names_both_forms_of_the_entities_with_an_example_each(group, name):
+    help_text = _help(group, name)
+    flat = CALL_EXAMPLES["TypeMessageEntity"]
+
+    assert "a list of telethon.tl.types.TypeMessageEntity objects for one file, brought with $call as in " \
+        + flat in help_text
+    assert "or one list per file of an album, as in [" + flat + "]" in help_text
+    # One list, not one list per file: `edit-message` has no album.
+    assert "one list per file" not in _help("messages", "edit-message")
 
 
 def test_the_document_attribute_example_is_taken(monkeypatch, transport, capsys):

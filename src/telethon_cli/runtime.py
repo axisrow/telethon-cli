@@ -693,12 +693,36 @@ def _adapt_arguments(command, args, kwargs):
 def _refuse_mistyped_arguments(command, args, kwargs):
     """Before a client exists: a value its parameter's type does not take, from
     flags and from ``--args-json``/``--kwargs-json`` alike (issues #38 #39
-    #40), by ``serialization.check_arguments``."""
+    #40), by ``serialization.check_arguments``, and one list of entities per
+    file where the call has a single file (issue #39)."""
     from .serialization import check_arguments
 
     signature = getattr(command, "signature", None)
     if signature is not None:
         check_arguments(signature, args, kwargs, command.name)
+        _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs)
+
+
+def _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs):
+    """``--formatting-entities`` of the send commands comes as a flat list for
+    one file, or as one list per file of an album, which ``send_message`` hands
+    on to ``send_file``. For a single file a nested list used to pass and to
+    fail at the wire (``TypeError``), after the client had connected: it is
+    refused here, before any client exists. The branch is the one the send
+    guards read (``_send_branch``)."""
+    from .serialization import one_list_per_file
+
+    if command.name not in ("send_message", "send_file"):
+        return
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return  # a call the method cannot take is reported where it binds for good
+    if one_list_per_file(bound.arguments.get("formatting_entities")) and _send_branch(bound) != "album":
+        raise CLIError(
+            "`{} {}` takes one flat list of entities in --formatting-entities, not a list of "
+            "lists: one list per file is for an album, `--file` with several files. Nothing "
+            "was sent.".format(command.group, command.cli_name))
 
 
 def _read_set_proxy(command, args, kwargs):

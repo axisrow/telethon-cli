@@ -304,7 +304,9 @@ Some objects can be given without developer mode:
   entities this way (one `$call` each), `--attributes` a list of document
   attributes, and `messages forward-messages --reply-to` an `InputReplyTo`
   object, where `send-message --reply-to` is an integer: `--help` says which
-  for each command.
+  for each command. For an album `--formatting-entities` also takes one list
+  per file; for a single file a list of lists is refused, since the request
+  could not carry it.
 
 What a flag cannot carry at all, such as a callback or an event builder, is
 refused with a message that says so, and `--help` marks the flag.

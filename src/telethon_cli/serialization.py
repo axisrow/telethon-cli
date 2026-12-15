@@ -261,11 +261,15 @@ CALL_EXAMPLES = {
 # as the date it names (issue #41). The other date parameters take a number as
 # telethon documents (`schedule`) and are left alone.
 UNIX_TIME_PARAMETERS = frozenset({("get_dialogs", "offset_date"), ("iter_dialogs", "offset_date")})
+# Where a method takes one list deeper than its annotation says: `send_message`
+# hands `formatting-entities` on to `send_file`, which takes one list per file
+# of an album. Whether the call is an album is `runtime`'s to say.
+NESTED_FORMS = frozenset({("send_message", "formatting_entities")})
 
 _OBJECT_SHAPES = (
     "a telethon.tl.types.{} object",
     "a list of telethon.tl.types.{} objects",
-    "a list of telethon.tl.types.{} objects, one list per file",
+    "a list of telethon.tl.types.{} objects for one file",
 )
 _NOT_CARRIED = "{}, which a flag cannot carry: bring it with $ref or $call in developer mode"
 
@@ -422,7 +426,7 @@ def flag_hint(parameter, annotation, method=None):
     if (method, parameter) in UNIX_TIME_PARAMETERS:
         return "Unix time in seconds, UTC"
     if _checkable(parameter, annotation, method):
-        return _takes(parameter, annotation) or None
+        return _takes(parameter, annotation, method) or None
     return _plain_forms(parameter, annotation) or None
 
 
@@ -675,13 +679,19 @@ def _depth(annotation):
     return 0
 
 
-def _object_takes(annotation):
-    """A TL family, and the working `$call` the CLI suggests for it."""
+def _object_takes(annotation, nested=False):
+    """A TL family, and the working `$call` the CLI suggests for it. For a
+    family that also comes as one list per file of an album — the annotation
+    says so (``send_file``), or ``NESTED_FORMS`` does — both forms are named,
+    with a `$call` for each."""
     classes, alias = _family(annotation)
-    shape = _OBJECT_SHAPES[min(_depth(annotation), 2)].format(
-        alias or " or ".join(kind.__name__ for kind in classes))
+    name = alias or " or ".join(kind.__name__ for kind in classes)
     example = CALL_EXAMPLES.get(alias)
-    return shape + (", brought with $call as in " + example if example else ", brought with $call")
+    hint = _OBJECT_SHAPES[max(_depth(annotation), 2 if nested else 0)].format(name)
+    hint += (", brought with $call as in " + example) if example else ", brought with $call"
+    if nested or _depth(annotation) >= 2:
+        hint += "; or one list per file of an album" + (", as in [" + example + "]" if example else "")
+    return hint
 
 
 def _plain_forms(parameter, annotation):
@@ -697,13 +707,13 @@ def _plain_forms(parameter, annotation):
     return " or ".join(forms)
 
 
-def _takes(parameter, annotation):
+def _takes(parameter, annotation, method=None):
     """What a checkable parameter takes, in a phrase for `--help` and for a
     refusal."""
     forms = [_plain_forms(parameter, annotation)]
     kinds = {_kind(leaf) for leaf in _leaves(_named(parameter, annotation))}
     if "tl" in kinds:
-        forms.append(_object_takes(_named(parameter, annotation)))
+        forms.append(_object_takes(_named(parameter, annotation), (method, parameter) in NESTED_FORMS))
     for kind, name in (("callable", "a callable"), ("builder", "a telethon.events builder"), ("type", "a class")):
         if kind in kinds:
             forms.append(_NOT_CARRIED.format(name))
@@ -752,6 +762,12 @@ def _fits(annotation, value, classes=False):
     return isinstance(value, node)
 
 
+def one_list_per_file(value):
+    """Whether ``value`` is a non-empty list of lists: the form telethon reads
+    as one list per file of an album (``send_file`` wraps a flat list instead)."""
+    return isinstance(value, list) and bool(value) and all(isinstance(row, list) for row in value)
+
+
 def check_argument(parameter, value, method=None):
     """Before a client exists: ``value``, as bound for ``parameter``, against
     what the parameter takes (issues #38 #39 #40). A JSON container where none
@@ -768,11 +784,17 @@ def check_argument(parameter, value, method=None):
         return
     if parameter.name in WHOLE_NUMBERS and type(value) is not int:
         raise CLIError("{} must be an integer, not {!r}".format(flag, value))
-    if _fits(_named(parameter.name, annotation), value, parameter.name in CLASS_OR_INSTANCE):
+    fitted = value
+    if (method, parameter.name) in NESTED_FORMS and one_list_per_file(value):
+        # One list per file of an album: what `send_file` takes, and what
+        # `send_message` hands on to it. Whether this call is an album at all
+        # is for `runtime` to say, by the branch.
+        fitted = [item for row in value for item in row]
+    if _fits(_named(parameter.name, annotation), fitted, parameter.name in CLASS_OR_INSTANCE):
         return
     if scalar_types(annotation) and not isinstance(value, (dict, list)):
         return
-    raise CLIError("{} must be {}, not {!r}".format(flag, _takes(parameter.name, annotation), value))
+    raise CLIError("{} must be {}, not {!r}".format(flag, _takes(parameter.name, annotation, method), value))
 
 
 def check_arguments(signature, args, kwargs, method=None):
