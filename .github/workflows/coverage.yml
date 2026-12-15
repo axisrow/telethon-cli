@@ -23,6 +23,9 @@ jobs:
       - name: Installed telethon
         run: python -c "import telethon; print(telethon.__version__)"
       - name: Coverage contract
+        # `shell: bash` runs with pipefail. The default `bash -e` does not, so
+        # `tee` would hide the exit code of pytest and this step would never fail.
+        shell: bash
         run: python -m pytest tests/test_coverage_contract.py -q -rA | tee contract.log
       - name: Open or update the tracking issue
         if: failure()
