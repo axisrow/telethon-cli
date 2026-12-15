@@ -1,5 +1,6 @@
 import argparse
 import inspect
+import os
 import sys
 
 from .config import (
@@ -15,6 +16,7 @@ from .forums import create_forum, create_topic
 from .registry import discover_project_callables, discover_public_commands
 from .resolver import import_dotted_path
 from .runtime import (
+    STREAMED,
     _validate_call,
     login,
     logout,
@@ -25,6 +27,7 @@ from .runtime import (
 from .schema import _handle_schema_patch, _handle_schema_status, auto_apply_override
 from .serialization import (
     flag_hint,
+    json_line,
     parse_cli_value,
     parse_json_input,
     parse_typed_value,
@@ -45,13 +48,32 @@ from .settings import (
 
 MISSING = object()
 
+# What the reader of a streamed output went away with: the shell's status of a
+# process that wrote into a closed pipe.
+BROKEN_PIPE = 128 + 13
+
+
+def _abandon_stdout():
+    """The pipe on stdout is gone: point it at /dev/null, so that the
+    interpreter's last flush at exit does not fail on it a second time."""
+    try:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError):
+        pass
+
 
 def _add_output_argument(parser):
     parser.add_argument(
         "--output",
-        choices=("text", "json"),
+        choices=("text", "json", "full", "jsonl"),
         default="text",
-        help="Output format",
+        help=(
+            "Output format. text and json print the result as one JSON document, a page of "
+            "results as a JSON array; full is json with what Telethon carries outside the list "
+            "or its dictionary (a page's total, the next offset, a dialog's and a participant's "
+            "fields); jsonl prints one JSON document per line, the items of an iterator as they "
+            "arrive"
+        ),
     )
 
 
@@ -146,6 +168,12 @@ def _handle_public_command(namespace):
         _validate_call(target, args, kwargs, command.dotted_path)
         operation = target(*args, **kwargs)
         return run_write(namespace, "{} {}".format(command.group, command.cli_name), operation)
+    if getattr(namespace, "output", "text") == "jsonl":
+        # An iterator is not read to its end first: each item is printed as it
+        # arrives, while the client is still connected (issue #56).
+        return run_public_command(
+            namespace, command, args, kwargs,
+            emit=lambda item: print(json_line(item), flush=True))
     return run_public_command(namespace, command, args, kwargs)
 
 
@@ -327,7 +355,10 @@ def build_parser():
     call_parser.add_argument(
         "--client-invoke",
         action="store_true",
-        help="Instantiate/call the target and invoke the result through TelegramClient",
+        help=(
+            "Send the built TLRequest through a client that connects, signs in, sends this one "
+            "request and disconnects; a list of requests is refused, and `ordered` is not offered"
+        ),
     )
     add_client_arguments(call_parser)
     _add_output_argument(call_parser)
@@ -498,6 +529,11 @@ def main(argv=None):
 
     try:
         result = namespace.handler(namespace)
+    except BrokenPipeError:
+        # The reader of a streamed output went away: the read stopped at once
+        # and the client is closed; the output is cut short, which is no success.
+        _abandon_stdout()
+        return BROKEN_PIPE
     except UncertainOutcomeError as exc:
         print(str(exc), file=sys.stderr)
         return 3
@@ -508,6 +544,8 @@ def main(argv=None):
         print("Interrupted", file=sys.stderr)
         return 130
 
+    if result is STREAMED:
+        return 0  # an iterator printed its items as they arrived
     output = render_output(result, getattr(namespace, "output", "text"))
     if output:
         print(output)

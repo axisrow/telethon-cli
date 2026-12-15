@@ -175,12 +175,22 @@ def discover_project_callables():
 
 
 # Commands whose method only makes sense in a program that stays alive. Each
-# stays a command, for the 1:1 coverage, and says here what it cannot do.
+# stays a command, for the 1:1 coverage, and says here what it cannot do:
+# `--help` and `registry public` show it next to the command. A note that
+# starts with "refused" is refused before a client exists (issues #47, #48,
+# #49), because a run that answered "done" would have been untrue;
+# `runtime._refuse_in_one_run` says the same.
 ONE_SHOT_NOTES = {
     "disconnect": "nothing to disconnect in a fresh process: the session stays untouched",
-    "conversation": "returns a Conversation bound to a live client, which is gone when the command ends",
-    "takeout": "returns a client for the takeout session, which is gone when the command ends",
-    "on": "registers an event handler in this process, which ends with the command",
-    "add_event_handler": "registers an event handler in this process, which ends with the command",
-    "remove_event_handler": "removes an event handler of this process, which has none",
+    "conversation": "refused: a Conversation waits for the replies of a program that stays alive",
+    "takeout": "refused: a takeout export runs inside a `with` block of a program that stays alive",
+    "action": "only `--action cancel` runs; every other action is refused: it repeats its request while a program that stays alive works",
+    "on": "refused: returns a decorator that would register a handler in this process, which ends with the command",
+    "add_event_handler": "refused: would register a handler in this process, which ends with the command",
+    "remove_event_handler": "refused: this process has no handler to remove",
+    "list_event_handlers": "always empty: a handler lives only in the process that registered it",
+    "set_receive_updates": "refused: would switch updates for the client of this run only, which ends with the command",
+    "catch_up": "refused: fetches the missed updates for the handlers of this process, which has none",
+    "run_until_disconnected": "waits until the connection drops or you interrupt it; no handler of any run receives the updates",
+    "end_takeout": "finishes only a takeout session the session file holds; without one it is refused, nothing is sent",
 }

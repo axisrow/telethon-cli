@@ -95,26 +95,51 @@ config.
 | App version | `--app-version` | `TG_APP_VERSION` | text |
 | Language code | `--lang-code` | `TG_LANG_CODE` | text, e.g. `en` |
 | System language code | `--system-lang-code` | `TG_SYSTEM_LANG_CODE` | text, e.g. `en` |
-| Request timeout | `--timeout` | `TG_TIMEOUT` | seconds |
-| Request retries | `--request-retries` | `TG_REQUEST_RETRIES` | integer |
-| Connection retries | `--connection-retries` | `TG_CONNECTION_RETRIES` | integer |
-| Retry delay | `--retry-delay` | `TG_RETRY_DELAY` | seconds |
+| Connect timeout | `--timeout` | `TG_TIMEOUT` | seconds, 0 or more |
+| Request retries | `--request-retries` | `TG_REQUEST_RETRIES` | integer, 0 or more |
+| Connection retries | `--connection-retries` | `TG_CONNECTION_RETRIES` | integer, 0 or more |
+| Retry delay | `--retry-delay` | `TG_RETRY_DELAY` | seconds, 0 or more |
 | Auto reconnect | `--auto-reconnect` | `TG_AUTO_RECONNECT` | `true` or `false` |
-| Flood sleep threshold | `--flood-sleep-threshold` | `TG_FLOOD_SLEEP_THRESHOLD` | seconds |
+| Flood sleep threshold | `--flood-sleep-threshold` | `TG_FLOOD_SLEEP_THRESHOLD` | whole seconds, 0 or more |
 
 A setting that is given nowhere is not passed to Telethon, so Telethon's own
-default applies. `telethon-cli config show` lists every setting with its source.
+default applies. `telethon-cli config show` lists every setting with its
+source: what the CLI will pass, not a reading of the properties of a client.
 
 The write commands (`forums create`, `forums create-topic`, `chats add-member`,
 `chats export-invite`) ignore `--request-retries`, `--auto-reconnect` and
 `--flood-sleep-threshold`: nothing they send is ever retried, whatever the
 settings say.
 
-`--timeout` is also a parameter of `dialogs conversation`. There the flag
-belongs to the method, and the connection timeout comes from `TG_TIMEOUT`.
+`--timeout` is the timeout of the connection (`TelegramClient(timeout=…)`),
+not of a request: no setting limits how long a command waits for Telegram's
+answer to one. It is also a parameter of `dialogs conversation`, a command
+that is refused in a single run (see below); there the flag belongs to the
+method, and the connection timeout comes from `TG_TIMEOUT`.
 
-The other constructor parameters and the public properties are deliberately
-not exposed. Each reason is recorded in `CONSTRUCTOR_PARAM_STATUS`
+### What Telethon takes and the CLI does not
+
+- **Endless retries and fractions.** Telethon reads `None` or a negative
+  `request_retries` or `connection_retries` as endless retries, and takes a
+  fraction of a second for `flood_sleep_threshold`. The CLI takes `0` or more,
+  and whole seconds for the threshold: a command has to end.
+- **`use_ipv6` and `local_addr`** are not flags: the CLI connects over IPv4
+  from any local address.
+- **`receive_updates`, `catch_up` and `sequential_updates`** are not flags: no
+  command registers event handlers, so there is nothing to deliver updates to,
+  or in order (see "Commands that cannot outlive one run").
+- **`connection`, `loop` and `base_logger`** belong to the process, which the
+  CLI owns; **`entity_cache_limit`** is the cache of one command;
+  **`raise_last_call_error`** changes which error Telethon raises after its
+  own retries, and the command fails either way.
+- **A `Session` object or an MTProxy.** `--session` is a file path and
+  `--proxy` a URL of the schemes above, not the `Session` instance, the proxy
+  tuple or the `Connection` that Telethon's constructor takes.
+- **Of the public properties**, only `flood_sleep_threshold` is a setting.
+  `parse_mode` is the `--parse-mode` flag of the send commands; `loop` and
+  `disconnected` belong to the process.
+
+Each reason is recorded in `CONSTRUCTOR_PARAM_STATUS`
 (`src/telethon_cli/config.py`) and `PROPERTY_STATUS`
 (`src/telethon_cli/registry.py`); the coverage contract test holds both
 tables to the Telethon signature, so a parameter added upstream is red until
@@ -324,6 +349,98 @@ A daily job (`.github/workflows/coverage.yml`) runs the same test against the
 newest Telethon on PyPI and reports drift in an issue, so a release is noticed
 without anyone upgrading by hand. It can also be started from the Actions tab.
 
+## Reading results
+
+`--output json` and the default `--output text` print a result as one JSON
+document: an object, or a page of results as a JSON array. That array cannot
+carry what Telethon attaches to the page, and it stays as it is for the
+scripts that read it. Two more formats exist.
+
+### `--output full`: what Telethon carries outside the list
+
+Telethon returns some results as a list with more to it, or as an object that
+knows more than its TL dictionary tells. `--output full` prints such a list as
+an object: the items under `items`, then what was attached; an object gets the
+public attributes and properties its dictionary lacks.
+
+| Command | `--output json` | `--output full` adds |
+|---|---|---|
+| `messages get-messages`, `messages iter-messages`, `dialogs get-dialogs`, `dialogs iter-dialogs`, `chats get-participants`, `chats iter-participants`, `chats get-profile-photos`, `chats iter-profile-photos` | array | `total`: how many exist, as Telegram reported it. `null` when it reported none; never the length of the list. |
+| `bots inline-query` | array | `query_id`, `cache_time`, `gallery`, `next_offset` (the cursor for the next call, as `--offset`), `switch_pm`, `users`, and `result`, the answer as Telegram sent it |
+| each dialog of `dialogs get-dialogs`, `dialogs iter-dialogs` | `name`, `date`, `draft`, `message`, `entity` | `id`, `pinned`, `folder_id`, `archived`, `unread_count` and the other unread counts, `is_user`, `is_group`, `is_channel`, `input_entity`, `dialog` |
+| each user of `chats get-participants`, `chats iter-participants` | the user | `participant`: its role in the chat, with the `rank` |
+| `chats get-permissions` | the participant it was all computed from | `is_admin`, `is_creator`, `is_banned`, `add_admins`, `pin_messages` and the rest of what Telethon computed from it |
+
+```bash
+telethon-cli messages get-messages --entity me --limit 0 --output full
+```
+
+```json
+{"items": [], "total": 42}
+```
+
+A plain list stays an array and a single object is printed as before, so a
+message read by its id is the same in `json` and in `full`. A client is never
+opened up: where a result holds one, it is the `{"__callable__": ...}` marker
+it is in `json`.
+
+The `iter-*` commands are read to their end before anything is printed, and
+`--output full` gives their `total` as it does for `get-messages`.
+
+### `--output jsonl`: an iterator's items as they arrive
+
+Telethon's `iter-*` methods are lazy: a program handles each item as it comes
+and stops whenever it wants to. With `--output json` the CLI cannot: it reads
+the iterator to its end and prints one array, and a large history is held in
+memory whole. `--output jsonl` prints one JSON document per line, each item of
+an iterator on its own line as soon as it has arrived:
+
+```bash
+telethon-cli messages iter-messages --entity me --limit null --output jsonl | head -n 100
+```
+
+- The client stays connected until the last item; memory holds one chunk of
+  the iterator at most.
+- A reader that goes away, as `head` does after its lines, stops the read at
+  once: the client is closed and the command exits with `141`, which says the
+  output was cut short.
+- A failure after some lines were printed is an error as usual: the lines
+  stay, and the exit code is not `0`.
+- `total` and the other attachments of `--output full` are not printed.
+- Anything that is no iterator is one document on one line.
+- A file reaches disk as its data arrives through `downloads download-file`
+  and `download-media`, with `--file` a path; `downloads iter-download`
+  yields chunks, which belong in a program.
+
+## Sending one request with `call --client-invoke`
+
+`TelegramClient(request, ordered=False, flood_sleep_threshold=None)` takes one
+request or a list of them. The CLI covers the first, and says here where it
+does not cover the rest:
+
+- **One request.** The client is created by the CLI, connects, signs in with
+  the session, sends this one `TLRequest` and disconnects, so what came back
+  is known to be its answer. The client settings above apply to it, and the
+  request goes through the Floodgate like every other.
+
+  ```bash
+  telethon-cli call telethon.tl.functions.updates.GetStateRequest --client-invoke --output json
+  ```
+
+- **No list.** A list of requests is refused with exit code `2` before a
+  client exists: run one command per request.
+- **No `ordered`.** With one request per run there is no earlier request to
+  wait for.
+- **No `flood_sleep_threshold` of the call.** Telethon 1.46.0 takes it in the
+  signature of `__call__` and does not pass it on; the setting of the
+  constructor applies instead.
+- **Retries stay Telethon's own.** A request Telegram answers with an error is
+  sent again, up to `--request-retries` times more, as in a script. Send
+  writes through the write commands, which send exactly once.
+- **No client lifetime of a script.** `async with client:` and `client.start()`
+  belong to a program; here the client lives from the connection to the
+  disconnection around the one request.
+
 ## Forums
 
 Two write commands prepare a private forum for tests without a desktop client.
@@ -479,7 +596,9 @@ Notes:
 
 Every command connects, runs and disconnects. A few commands therefore cannot
 do what their Telethon method does in a program that stays alive. They stay,
-for the one-to-one coverage, and `--help` says so next to them.
+for the one-to-one coverage, and `--help` says so next to them. Some of them
+are refused, with the same reason, before a client exists; others run and
+answer what one run can answer.
 
 - `base is-connected` connects with the current settings and answers for real:
   `false` means the connection could not be made.
@@ -500,10 +619,42 @@ for the one-to-one coverage, and `--help` says so next to them.
 - `base disconnect` has nothing to disconnect in a fresh process: it says so,
   as `{"connected": false, "disconnected": false}`, and leaves the saved
   session untouched.
-- `dialogs conversation` and `account takeout` return an object bound to the
-  live client, which is gone when the command ends.
-- `updates on`, `updates add-event-handler` and `updates remove-event-handler`
-  register handlers in a process that ends with the command.
+- `dialogs conversation` is refused with exit code `2`. A `Conversation` waits
+  for the replies of a program that stays alive, and there is none when the
+  command ends at once. Nothing was sent.
+- `account takeout` is refused with exit code `2`. A takeout export runs
+  inside a `with` block of a program that stays alive, and its requests go
+  through the proxy that block returns. Nothing was sent. (`--max-file-size`
+  is a size in bytes, although Telethon's signature calls it a `bool`.)
+- `account end-takeout` runs where there is something to finish: the takeout
+  session the session file holds, left by a program that ended before its
+  `with` block did. It sends `account.finishTakeoutSession` once and answers
+  `true`, or `false` when Telegram did not finish it. With no takeout session
+  the command `has no takeout session to finish`: exit code `2`, nothing sent.
+  With Telethon 1.46.0 `--success false` is refused the same way, because
+  telethon sends Telegram `success=true` for it, the opposite of what was
+  asked.
+- `chats action` runs `--action cancel` and nothing else: one
+  `messages.setTyping` with the cancel action. Any other action is a context
+  manager that repeats the request while a program works; it is refused with
+  exit code `2`, for never entered it would report an action that was never
+  shown.
+
+Every command connects, runs and disconnects, so each `updates` command gets a
+client of its own. That is what becomes of its seven methods:
+
+| Command | In one run |
+|---|---|
+| `updates on` | Refused with exit code `2`: it returns a decorator that would register a handler in this process, which ends with the command. |
+| `updates add-event-handler` | Refused: it would register a handler in this process, which ends with the command. |
+| `updates remove-event-handler` | Refused: this process has no handler to remove. |
+| `updates set-receive-updates` | Refused: it would switch updates for the client of this run only, which ends with the command. |
+| `updates catch-up` | Refused: it fetches the missed updates for the handlers of this process, which has none. |
+| `updates list-event-handlers` | Runs and answers `[]`: a handler lives only in the process that registered it, and a command's process starts with none. |
+| `updates run-until-disconnected` | Runs and waits until the connection drops; `Ctrl+C` ends it with exit code `130`. It receives updates, but no handler of this or of any other run gets them. |
+
+Handlers belong in a Telethon script, which registers them and stays alive to
+receive the updates. The CLI stores no callback, and no command reads one back.
 
 `registry public` carries the same note on each of these commands, as a `note`
 field.

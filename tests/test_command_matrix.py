@@ -1,6 +1,7 @@
 import argparse
 
 import pytest
+from telethon.sessions import MemorySession
 
 from telethon_cli import runtime
 from telethon_cli.command_matrix import (
@@ -8,6 +9,7 @@ from telethon_cli.command_matrix import (
     NON_LIVE_MODES,
     PUBLIC_COMMAND_MATRIX,
 )
+from telethon_cli.errors import CLIError
 from telethon_cli.live_smoke import LIVE_HANDLER_KEYS, STATIC_LIVE_ARGS
 from telethon_cli.registry import discover_public_commands
 
@@ -45,7 +47,9 @@ def _clients_without_a_sender(monkeypatch):
 
 class _MatrixClient:
     def __init__(self, session, api_id, api_hash):
-        self.session = session
+        # A session object, as a real client has one: `account end-takeout`
+        # reads whether it holds a takeout session before anything connects.
+        self.session = MemorySession()
         self.api_id = api_id
         self.api_hash = api_hash
         self.connected = False
@@ -110,6 +114,17 @@ def test_non_live_commands_have_mocked_runtime_coverage(monkeypatch, tmp_path, s
         return client
 
     monkeypatch.setattr(runtime, "TelegramClient", make_client)
+    (command,) = [
+        command for command in discover_public_commands()
+        if (command.group, command.cli_name) == spec.key
+    ]
+    if command.note.startswith("refused") or command.name == "end_takeout":
+        # Refused in a single run (issues #47, #48, #49), said by its note in
+        # the registry: nothing connects, so nothing is sent.
+        with pytest.raises(CLIError, match="Nothing was sent"):
+            runtime.run_public_command(_namespace(api_id=100, api_hash="hash"), command, [], {})
+        assert not any(client.connected for client in created_clients)
+        return
 
     result = runtime.run_public_command(
         _namespace(api_id=100, api_hash="hash"),

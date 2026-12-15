@@ -28,12 +28,12 @@ CLIENT_TUNING = (
     ("app_version", str, "Application version Telegram sees"),
     ("lang_code", str, "Language code of the client, e.g. en"),
     ("system_lang_code", str, "Language code of the operating system, e.g. en"),
-    ("timeout", float, "Seconds to wait for the answer to a request"),
-    ("request_retries", int, "Retries of a request Telegram answered with an error (write commands ignore it)"),
-    ("connection_retries", int, "Connection attempts before giving up"),
-    ("retry_delay", float, "Seconds between two connection attempts"),
+    ("timeout", float, "Seconds to wait for the connection to be established, not for the answer to a request: 0 or more"),
+    ("request_retries", int, "Retries of a request Telegram answered with an error: 0 or more (write commands ignore it)"),
+    ("connection_retries", int, "Connection attempts before giving up: 0 or more"),
+    ("retry_delay", float, "Seconds between two connection attempts: 0 or more"),
     ("auto_reconnect", bool, "Reconnect by itself when the connection drops: true or false (write commands ignore it)"),
-    ("flood_sleep_threshold", int, "Seconds of FLOOD_WAIT telethon sleeps through by itself (write commands ignore it)"),
+    ("flood_sleep_threshold", int, "Whole seconds of FLOOD_WAIT telethon sleeps through by itself, 0 or more (write commands ignore it)"),
 )
 TUNING_ENV_KEYS = {key: "TG_{}".format(key.upper()) for key, _kind, _help in CLIENT_TUNING}
 ENV_KEY_ALIASES = {
@@ -118,6 +118,12 @@ def _read_tuning_value(key, kind, value, source):
         raise CLIError(problem) from None
     if kind is float and not math.isfinite(read):
         raise CLIError(problem)
+    if kind is not str and read < 0:
+        # A number setting of the client is a count or a duration. Telethon
+        # reads a negative count of retries as endless retries, which a
+        # command that has to end does not offer (issue #53).
+        raise CLIError("--{} must be 0 or more ({}, got {!r})".format(
+            key.replace("_", "-"), source, value))
     return read
 
 
@@ -149,12 +155,12 @@ CONSTRUCTOR_PARAM_STATUS = {
         for key, env in TUNING_ENV_KEYS.items()
     },
     "connection": "excluded: the transport is the CLI's own, not a user setting",
-    "use_ipv6": "excluded: not needed so far; add a TG_USE_IPV6 key when a network requires it",
-    "local_addr": "excluded: not needed so far; add a TG_LOCAL_ADDR key when a network requires it",
-    "sequential_updates": "excluded: one-shot commands do not consume updates",
-    "receive_updates": "excluded: one-shot commands do not consume updates",
-    "catch_up": "excluded: one-shot commands do not consume updates",
-    "raise_last_call_error": "excluded: changes the exception telethon raises, not what the CLI reports",
+    "use_ipv6": "excluded: the CLI connects over IPv4; add a TG_USE_IPV6 key when a network needs the other",
+    "local_addr": "excluded: the CLI connects from any local address; add a TG_LOCAL_ADDR key when a network requires a specific one",
+    "sequential_updates": "excluded: no command registers event handlers, so there is no order of updates to keep",
+    "receive_updates": "excluded: updates are switched for one client only, and no command registers a handler for them",
+    "catch_up": "excluded: catching up is for the handlers of a program that stays alive",
+    "raise_last_call_error": "excluded: changes which error telethon raises after its own retries; the command fails either way",
     "entity_cache_limit": "excluded: the cache of a process that runs one command",
     "loop": "excluded: process-level, the CLI owns the event loop",
     "base_logger": "excluded: process-level logging, the CLI owns the output",

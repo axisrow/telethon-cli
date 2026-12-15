@@ -10,6 +10,7 @@ from telethon import TelegramClient
 from telethon.errors import RPCError
 from telethon.tl import functions
 from telethon.tl.functions.messages import AddChatUserRequest, ExportChatInviteRequest
+from telethon.tl.types import SendMessageCancelAction
 
 from .config import (
     ENV_SESSION,
@@ -205,10 +206,27 @@ def _refuse_dropped_flags(command, args, kwargs):
                 command.group, command.cli_name, label, flags, telethon.__version__, flags))
 
 
-async def _maybe_await(value):
+# What a streamed iterator returns once its last item was handed over: the
+# lines are out, and there is nothing left for `app.main` to render.
+STREAMED = object()
+
+
+async def _maybe_await(value, emit=None):
     if inspect.isawaitable(value):
         value = await value
     if hasattr(value, "__aiter__"):
+        if emit is not None:
+            # Streamed (issue #56): each item is handed over as it arrives. An
+            # `emit` that fails (its reader went away) ends the read here, and
+            # the caller's `finally` still closes the client.
+            async for item in value:
+                emit(item)
+            return STREAMED
+        collect = getattr(value, "collect", None)
+        if callable(collect):
+            # telethon's own request iterator: its TotalList keeps the total
+            # the iterator reported, as `get_messages` returns it (issue #46).
+            return await collect()
         return [item async for item in value]
     return value
 
@@ -464,7 +482,14 @@ async def _logout_async(namespace):
 
 async def _invoke_request_with_client(namespace, request):
     if TLRequest is not None and not isinstance(request, TLRequest):
-        raise CLIError("Client invocation expects a TLRequest instance")
+        # One request per run (issue #54): `TelegramClient.__call__` also
+        # takes a list of requests; the CLI does not send one.
+        got = ("a list of {} requests".format(len(request))
+               if isinstance(request, (list, tuple))
+               else "None" if request is None else type(request).__name__)
+        raise CLIError(
+            "`call --client-invoke` sends one TLRequest per run, not {}. Run one command "
+            "per request. Nothing was sent.".format(got))
 
     client = await _authorized_client(namespace)
     try:
@@ -629,7 +654,7 @@ def _read_set_proxy(command, args, kwargs):
     return url, args, dict(kwargs, proxy=proxy)
 
 
-async def _run_public_command_async(namespace, command, args, kwargs):
+async def _run_public_command_async(namespace, command, args, kwargs, emit=None):
     proxy_url, args, kwargs = _read_set_proxy(command, args, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
@@ -647,7 +672,7 @@ async def _run_public_command_async(namespace, command, args, kwargs):
             # session's real positions (issue #27). Say so instead.
             result = {"connected": False, "disconnected": False}
         else:
-            result = await _maybe_await(method(*args, **kwargs))
+            result = await _maybe_await(method(*args, **kwargs), emit)
         if proxy_url is not None:
             # The proxy now sits on a client that is about to be discarded, so
             # the command tries it: it connects through it and reports whether
@@ -703,13 +728,17 @@ def _default_get_messages_limit(command, args, kwargs):
     kwargs["limit"] = None if ranged else 1
 
 
-def run_public_command(namespace, command, args, kwargs):
+def run_public_command(namespace, command, args, kwargs, emit=None):
     # Before a client exists: a branch telethon cannot run must not connect,
     # and a flag it would silently drop must not send.
+    _refuse_in_one_run(command, args, kwargs)
+    if command.name == "end_takeout":
+        _refuse_without_takeout(namespace)
+        _refuse_lost_takeout_result(command, args, kwargs)
     _refuse_upstream_gap(command.name, kwargs)
     _refuse_dropped_flags(command, args, kwargs)
     _default_get_messages_limit(command, args, kwargs)
-    return _run(_run_public_command_async(namespace, command, args, kwargs))
+    return _run(_run_public_command_async(namespace, command, args, kwargs, emit))
 
 
 def run_project_call(namespace, target, *, method_name=None, init_args=None,
@@ -753,3 +782,94 @@ def run_project_call(namespace, target, *, method_name=None, init_args=None,
     if args or kwargs or init_args or init_kwargs or method_name:
         raise CLIError("Target '{}' is not callable".format(target))
     return target
+
+
+# --- what one run cannot do (issues #47, #48, #49) ----------------------------
+#
+# Each refusal below runs before a client exists: nothing connects, so nothing
+# is sent. `registry.ONE_SHOT_NOTES` says of the command what it cannot do,
+# `--help` and the registry show that, and the refusal repeats it.
+
+
+def _cancels(action):
+    """Whether ``chats action`` got the one action that is a single request
+    (telethon's `ChatMethods.action`): the word `cancel`, in any case, or the
+    ``SendMessageCancelAction`` object."""
+    if isinstance(action, SendMessageCancelAction):
+        return True
+    return isinstance(action, str) and action.lower() == "cancel"
+
+
+def _refuse_in_one_run(command, args, kwargs):
+    """Refuses a command whose method needs a program that stays alive, where
+    a run that answered "done" would have been untrue. A registry note that
+    starts with "refused" is this refusal, with the same reason; `chats
+    action` is refused for every action but `cancel`, whose context manager
+    would never be entered: unentered, it sends nothing, and a serialized
+    context is no action shown."""
+    label = " ".join(
+        part for part in (getattr(command, "group", ""), command.name.replace("_", "-")) if part)
+    note = getattr(command, "note", "")
+    if note.startswith("refused: "):
+        raise CLIError(
+            "`{}` cannot run in a process that runs one command and exits: {}. "
+            "Nothing was sent.".format(label, note[len("refused: "):]))
+
+    if command.name == "action":
+        action = kwargs.get("action", args[1] if len(args) > 1 else None)
+        if action is not None and not _cancels(action):
+            raise CLIError(
+                "`{}` cannot show the action {!r} in a process that runs one command and "
+                "exits: any other action is a context manager that repeats "
+                "messages.SetTypingRequest every `--delay` seconds while a program does its "
+                "work, and cancels the action on exit. Nothing was sent. `--action cancel` "
+                "is the one action that runs: it is a single request.".format(label, action))
+
+
+def _refuse_without_takeout(namespace):
+    """``account end-takeout`` finishes the takeout session the session file
+    holds. Without one there is nothing to finish: telethon would invoke the
+    client with ``None`` and fail with a TypeError. Read on a client that
+    never connects."""
+    if create_client(namespace).session.takeout_id is None:
+        raise CLIError(
+            "`account end-takeout` has no takeout session to finish: the session holds none. "
+            "A takeout export runs inside a `with` block of a program that stays alive, "
+            "which one command is not. Nothing was sent.")
+
+
+class _ClientStandIn:
+    """Takes any attribute, as a client does."""
+
+
+def _takeout_result_is_kept():
+    """Whether the installed telethon passes the result ``end-takeout`` is
+    given on to Telegram. 1.46.0 does not: ``takeout.success = False`` lands
+    on the client behind the takeout proxy, the proxy keeps no result, and the
+    session is finished as a success. Read from the installed build, so the
+    refusal that uses it retires with a telethon that keeps it."""
+    # ponytail: reads telethon's private `_TakeoutClient`; a build that
+    # renames it is not known to lose the result, and is not refused.
+    proxy_class = getattr(getattr(getattr(telethon, "client", None), "account", None), "_TakeoutClient", None)
+    if proxy_class is None:
+        return True
+    stand_in = _ClientStandIn()
+    try:
+        proxy = proxy_class(True, stand_in, None)
+        proxy.success = False
+    except (AttributeError, TypeError):
+        return True
+    return proxy.success is False and not hasattr(stand_in, "success")
+
+
+def _refuse_lost_takeout_result(command, args, kwargs):
+    """Refuses ``account end-takeout --success false`` where the installed
+    telethon would send Telegram the opposite."""
+    success = kwargs.get("success", args[0] if args else None)
+    if success is False and not _takeout_result_is_kept():
+        raise CLIError(
+            "`account end-takeout --success false` cannot run with the installed telethon {}: "
+            "`end_takeout(success=False)` sends Telegram success=true and finishes the takeout "
+            "session as a success, the opposite of what was asked. Nothing was sent. "
+            "`--success true` runs; finish an unsuccessful export from a telethon that keeps "
+            "the result.".format(telethon.__version__))
