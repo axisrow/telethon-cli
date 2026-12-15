@@ -442,8 +442,10 @@ def serialize_result(value):
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
 
-    if isinstance(value, bytes):
-        return {"__type__": "bytes", "hex": value.hex()}
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        # Bytes-like: telethon's `iter_download` yields `memoryview` outside
+        # its direct branch, where it used to end as `<memory at 0x…>` (issue #44).
+        return {"__type__": "bytes", "hex": bytes(value).hex()}
 
     if isinstance(value, Path):
         return str(value)
