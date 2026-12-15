@@ -42,7 +42,10 @@ KNOWN_FLAG_COLLISIONS = {
 }
 # Flags every command parser adds for itself: a parameter of the same name
 # would keep argparse from building the parser at all.
-RESERVED_FLAGS = ("--output", "--args-json", "--args-file", "--kwargs-json", "--kwargs-file")
+RESERVED_FLAGS = (
+    "--output", "--args-json", "--args-file", "--kwargs-json", "--kwargs-file",
+    "--no-auto-login",  # the mode flag of every public command (issue #32)
+)
 PARAM_PREFIX = "param_"
 
 

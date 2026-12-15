@@ -155,11 +155,13 @@ telethon-cli login --bot-token 123456:ABC-DEF...
 ```
 
 The `auth` commands sign in by themselves, as the Telethon methods do: they run
-on a client that is connected but not logged in yet. So `auth start`,
-`auth sign-in --phone … --code …` and `auth send-code-request --phone …` work
-on a fresh session, and `auth sign-in --bot-token …` signs one in as a bot.
-`auth qr-login` prints a login link on stderr and waits until it is opened; if
-the link expires first, the command exits with `2`.
+on a client that is connected but not logged in yet. Each one is one step of
+Telethon's sign-in, so they are run in sequence: `auth send-code-request --phone
+…` answers the code, and `auth sign-in --phone … --code …` needs the
+`--phone-code-hash` it answered. `auth sign-in --bot-token …` signs a session
+in as a bot. `auth qr-login` prints a login link on stderr and waits until it
+is opened; if the link expires first, the command exits with `2`. "Signing in"
+below has the sequences that work, with 2FA and without a terminal.
 
 Typical first-run flow:
 
@@ -208,6 +210,116 @@ telethon-cli --help
 python -m telethon_cli registry public --output json
 telethon-cli users get-me --output json
 ```
+
+## Signing in
+
+Every command runs in its own process, so a sign-in that Telethon does inside
+one program is a sequence of commands here. Each step connects without signing
+in, and a step that lacks what it needs exits with `2` and says what — never
+with a traceback, and it never asks Telegram for the code again on its own.
+
+**By phone, without a terminal.** Have the code sent, then sign in with it and
+the hash the first command answered:
+
+```bash
+telethon-cli auth send-code-request --phone +15551234567 --output json
+telethon-cli auth sign-in --phone +15551234567 --code 12345 --phone-code-hash "…" --output json
+```
+
+The first command answers Telegram's `SentCode` (abridged):
+
+```json
+{"phone_code_hash": "…", "type": …}
+```
+
+`--phone-code-hash` is required with `--code`: Telethon keeps the hash of the
+last code request in memory, for the client that made it, and that client is
+gone by the next command. `auth sign-in --phone …` on its own has the code
+sent, like `auth send-code-request`.
+
+**With two-step verification.** On an account with 2FA, the sign-in above and
+`auth qr-login` stop where Telethon asks for the password. The command goes on
+with the `--password` it was given, with `--2fa-password` (or `TG_PASSWORD`),
+or with a prompt where there is a terminal. With none of these it exits with
+`2` and names the next step. The same call finishes the login from a script;
+it is what Telethon's `sign_in` documents for a sign-in that stopped at the
+password:
+
+```bash
+telethon-cli auth sign-in --password "<2FA password>" --output json
+```
+
+**With a terminal.** `telethon-cli login` asks for the phone number, the code
+and the 2FA password itself. `auth start` is Telethon's own dialogue for the
+same: its questions are asked on the terminal and its "Signed in" line goes
+to stderr, and stdout is one result, naming the account and saying whether
+this run signed it in (abridged):
+
+```json
+{"authorized": true, "signed_in": true, "session": "/project/.telethon-cli/session", "user": {"_": "User", "id": 123456789}}
+```
+
+Without a terminal, `auth start` signs in only what needs no answer — a bot
+token, or a session that is signed in already — and for a session that is not
+signed in it exits with `2` before any code is sent, instead of sending a code
+it cannot read. Give it a bot token, or use the sequences above.
+
+**A session that is signed in already is never switched to another account.**
+`login --bot-token …`, `auth start --bot-token …` and `auth sign-in
+--bot-token …` then keep the current account and say so on stderr: the first
+two answer `"signed_in": false`, `auth sign-in --bot-token` answers with the
+account itself. The token is not used and never printed. To sign in as
+another account, use another `--session` or run `telethon-cli logout` first.
+
+**The recovery address.** `auth edit-2fa --email …` makes Telegram send a code
+to the new address, which `edit_2fa` asks a callback for and a flag cannot
+carry. Where there is a terminal the command asks for the code; where there is
+none it exits with `2` before anything is sent. To set the password alone,
+leave `--email` out.
+
+### Checking a session
+
+`users is-user-authorized` connects and answers for the saved session, `false`
+or `true`, and never starts a login: a check cannot change what it checks.
+Every other command signs in first when the session is not signed in, and asks
+for the phone number and the code where there is a terminal. For Telethon's own
+answer without that, add `--no-auto-login`: the command then runs on a client
+that is connected but not signed in, and no login is started.
+
+```bash
+telethon-cli users get-me --no-auto-login --output json   # null until the session is signed in
+telethon-cli users is-bot --no-auto-login --output json   # null until the session is signed in
+telethon-cli users get-peer-id --peer -1001234567890 --no-auto-login   # -1001234567890
+telethon-cli users get-input-entity --peer me --no-auto-login         # {"_": "InputPeerSelf"}
+```
+
+A peer is resolved in two ways. Without the network: an id, `me` as an input
+entity, and an entity the session file already knows. Over the network:
+everything else, such as a `@username` the session has not seen, a phone
+number or an invite link. The network needs a signed-in session: with
+`--no-auto-login` such a command exits with `2` and says to drop the flag, and
+without the flag it signs in first, like every command.
+
+### What Telethon 1.46.0 cannot do
+
+- `auth sign-up` cannot run: Telethon refuses every sign-up, because
+  third-party applications cannot register accounts (telethon issue #4050).
+  The command exits with `2` before a client exists. `--help` and `registry
+  public` say so next to the command, and the same for `dialogs edit-folder`,
+  whose `--unpack` cannot run either ("Known upstream gaps").
+- These flags stay for the one-to-one coverage, and `--help` marks each as
+  having no effect: `auth send-code-request --force-sms` and `auth start
+  --force-sms` (deprecated; the code is not sent as an SMS), `auth start
+  --first-name` and `--last-name` (for the sign-up that is refused), `chats
+  iter-participants --aggressive` and `chats get-participants --aggressive`,
+  `messages forward-messages --as-album`, `uploads send-file --allow-cache`
+  and `uploads upload-file --use-cache`. `auth send-code-request
+  ---retry-count` is Telethon's own count of a re-requested code, not a retry
+  setting; leave it out.
+
+The refusal and its note read the installed Telethon: a build that signs up
+drops them by itself. A build that gives one of these parameters its effect
+back turns the test suite red, until its entry is gone.
 
 ## Flag values
 

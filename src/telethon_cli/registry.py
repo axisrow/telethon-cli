@@ -9,6 +9,7 @@ from pathlib import Path
 from telethon import TelegramClient
 
 from .chats import add_member, export_invite
+from .runtime import edit_folder_unpack_refused_upstream, sign_up_refused_upstream
 
 
 # A group is named after the telethon.client module of its mixin, except where
@@ -84,8 +85,26 @@ def _command(group, name, dotted_path, member, write=False):
         signature=inspect.signature(member),
         summary=_summary(member),
         write=write,
-        note=ONE_SHOT_NOTES.get(name, ""),
+        note=ONE_SHOT_NOTES.get(name, "") or _upstream_note(name),
     )
+
+
+def _upstream_note(name):
+    """What keeps the command from doing its method's job in the installed
+    telethon (issue #35). Read from the build itself, like the refusals of
+    ``runtime``, so a telethon that mends the command drops the note with
+    the refusal."""
+    if name == "sign_up" and sign_up_refused_upstream():
+        return (
+            "cannot run: the installed telethon refuses every sign-up, since third-party "
+            "applications cannot register accounts; exits 2 before a client exists"
+        )
+    if name == "edit_folder" and edit_folder_unpack_refused_upstream():
+        return (
+            "`--unpack` cannot run: the installed telethon lacks the request it sends, and "
+            "the command exits 2 before a client exists; `--entity` with `--folder` is not affected"
+        )
+    return ""
 
 
 @lru_cache(maxsize=1)
