@@ -393,10 +393,31 @@ def test_a_normal_group_without_an_explicit_is_admin_sends_nothing(
 
     code, captured = _run(monkeypatch, capsys, *EDIT_ADMIN, *extra)
 
-    # The peer has to be resolved to tell a group from a supergroup: one client, no request.
+    # The peer has to be resolved to tell a group from a supergroup: one
+    # client, and here no request, since the peers are scripted.
     assert (code, transport.requests) == (2, [])
     assert "Traceback" not in captured.err
     assert "--is-admin true" in captured.err and "--is-admin false" in captured.err
+
+
+def test_only_the_lookup_of_the_peer_goes_out(monkeypatch, transport, capsys):
+    """What the README promises, exactly: a username is resolved by a request
+    of its own before the group can be told from a supergroup, and that lookup
+    is all that reaches Telegram. The request that changes the status is not
+    made."""
+    transport.input_peers = {"peer": types.InputUser(2, 3)}
+    transport.answers = [types.contacts.ResolvedPeer(
+        peer=types.PeerChat(1), users=[], chats=[types.Chat(
+            id=1, title="my group", photo=types.ChatPhotoEmpty(),
+            participants_count=1, date=DATE, version=0)])]
+
+    code, captured = _run(
+        monkeypatch, capsys, *EDIT_ADMIN, "--entity", "mygroup", "--is-admin", "false",
+        "--pin-messages", "true")
+
+    assert code == 2
+    assert [type(request).__name__ for request in transport.requests] == ["ResolveUsernameRequest"]
+    assert "removes the admin status" in captured.err
 
 
 @pytest.mark.parametrize("text, status", [("true", True), ("false", False)])

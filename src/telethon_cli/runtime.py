@@ -814,11 +814,12 @@ async def _refuse_rights_a_normal_group_cannot_hold(client, command, args, kwarg
     every right flag out of the request. Without ``--is-admin`` it derives the
     status from the rights and crashes on the way (``KeyError: 'change_info'``);
     with one, it would send the opposite of what was asked (``--is-admin false
-    --pin-messages true`` removes the admin status). So nothing is sent without
-    an explicit ``--is-admin``, nor with a right flag next to one: the peer has
-    to be resolved to tell a group from a supergroup, so the refusal comes
-    after the client and before the request (issue #43). A supergroup keeps
-    its rights per permission."""
+    --pin-messages true`` removes the admin status). So the request that changes
+    the status is not made without an explicit ``--is-admin``, nor with a right
+    flag next to one: the peer has to be resolved to tell a group from a
+    supergroup, which may itself ask Telegram (a username, an id the session
+    does not know yet), so the refusal comes after the client and before that
+    request (issue #43). A supergroup keeps its rights per permission."""
     is_admin = kwargs.get("is_admin")
     rights = _right_flags(command, kwargs)
     if is_admin is not None and not rights:

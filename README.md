@@ -412,15 +412,21 @@ to the real method by the test suite.
 
 - `chats edit-admin` in a normal group: the group has only the overall admin
   status, and Telethon derives it from the permission flags and fails on the
-  way. Without an explicit `--is-admin` nothing is sent, and the message asks
-  for one: `--is-admin true` makes the user an admin with every right,
-  `--is-admin false` removes the rights. A permission flag next to an explicit
-  `--is-admin` sends nothing either: Telethon leaves the flag out of the
-  request of a normal group and sends the status alone, which would do the
-  opposite of what was asked (`--is-admin false --pin-messages true` would
-  remove the admin status). The peer has to be resolved to tell a group from a
-  supergroup, so a client is made there, but no request leaves it. A
-  supergroup keeps its rights per permission.
+  way. Without an explicit `--is-admin` the command stops before the request
+  that changes the status, and the message asks for one: `--is-admin true`
+  makes the user an admin with every right, `--is-admin false` removes the
+  rights. A permission flag next to an explicit `--is-admin` stops there too:
+  Telethon would leave the flag out of the request of a normal group and send
+  the status alone, which would do the opposite of what was asked
+  (`--is-admin false --pin-messages true` would remove the admin status). To
+  tell a group from a supergroup the peer has to be resolved first, so a
+  client is made there, and that lookup is what can reach Telegram: for a
+  username, a phone number, or the id of a user or a channel that the session
+  does not know yet, it is a request of its own
+  (`contacts.ResolveUsernameRequest` for `--entity mygroup`); the id of a
+  basic group resolves without one. It is the only thing that leaves; the
+  request that changes the status is not made. A supergroup keeps its rights
+  per permission.
 
   ```bash
   telethon-cli chats edit-admin --entity mygroup --user @user --pin-messages true
