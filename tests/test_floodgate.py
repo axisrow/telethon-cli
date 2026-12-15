@@ -20,6 +20,9 @@ CLIENT_FLAGS = ["--api-id", "12345", "--api-hash", "0123456789abcdef0123456789ab
 # account's buckets in the gate.
 GET_ME = ["users", "get-me", *CLIENT_FLAGS, "--output", "json"]
 CREATE_FORUM = ["forums", "create", "--title", "QA forum", *CLIENT_FLAGS]
+# A basic group is answered from its id alone, so the writes need no session cache.
+ADD_MEMBER = ["chats", "add-member", "--entity", "-4321", "--user", "me", *CLIENT_FLAGS]
+EXPORT_INVITE = ["chats", "export-invite", "--entity", "-4321", *CLIENT_FLAGS]
 
 
 class _Clock:
@@ -200,3 +203,35 @@ def test_write_the_gate_refuses_is_reported_as_not_sent(offline, capsys):
         "Floodgate: rpc CreateChannelRequest deferred by gate; not dispatched, retry in 300.0s\n"
     )
     assert [name for _, name in offline.dispatched()] == ["GetStateRequest"]
+
+
+def _chat_write_answer(request):
+    """What Telegram answers the authorization check and a write on a basic group."""
+    if isinstance(request, functions.messages.AddChatUserRequest):
+        return types.Updates([], [], [], datetime.datetime(2026, 1, 1), 0)
+    if isinstance(request, functions.messages.ExportChatInviteRequest):
+        return types.ChatInviteExported(
+            link="https://t.me/+qa-link", admin_id=42, date=datetime.datetime(2026, 1, 1))
+    return _answer(request)
+
+
+@pytest.mark.parametrize(
+    "argv, rpc",
+    [(ADD_MEMBER, "AddChatUserRequest"), (EXPORT_INVITE, "ExportChatInviteRequest")],
+    ids=["add-member", "export-invite"],
+)
+def test_chat_writes_are_priced_as_admin_actions(offline, capsys, argv, rpc):
+    offline.transport.answer = _chat_write_answer
+    # The account's minute of admin actions (10), the budget of the related
+    # `InviteToChannelRequest`, is spent ten seconds ago: the write waits for
+    # the window instead of running free in the permissive `default` bucket.
+    offline.gate.commit_batch("qa", [("admin_action", None)] * 10)
+    offline.clock.now = 10.0
+
+    code = app.main(argv)
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.err == ""
+    assert offline.dispatched() == [(10.0, "GetStateRequest"), (60.0, rpc)]
+    assert offline.clock.sleeps == [(10.0, 50.0)]

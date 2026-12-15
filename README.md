@@ -219,6 +219,41 @@ run again. The exit code tells a script what happened:
 | `2` | Nothing was written: invalid arguments, no explicitly selected account, the connection was lost before the request went out, or Telegram rejected the request (the message says why). |
 | `3` | Uncertain: the request was sent, but Telegram did not confirm it, so the forum or topic may already exist. Check before running the command again. |
 
+## Chat membership
+
+Two write commands of the `chats` group do what no client method does:
+telethon has none to add a member or to export an invite link. `registry
+public` lists them beside the reflected `chats` commands. Like the forum
+commands they refuse the project's default session, so select the account
+with `--session` (or `TG_SESSION`):
+
+```bash
+telethon-cli chats add-member --entity -1001234567890 --user 123456789 --session /path/to/qa-session --output json
+telethon-cli chats export-invite --entity -1001234567890 --title "QA" --usage-limit 1 --session /path/to/qa-session --output json
+```
+
+The second command answers with the exported link (abridged):
+
+```json
+{"_": "ChatInviteExported", "link": "https://t.me/+…", "title": "QA", "usage_limit": 1, "usage": 0}
+```
+
+- `chats add-member` adds one user (`--user`: an id, a `@username` or `me`)
+  to the chat `--entity` names. A basic group gets `messages.addChatUser`, a
+  supergroup or a channel `channels.inviteToChannel`; any other target is
+  refused and nothing is sent. The output is Telegram's answer, and
+  `fwd_limit` is `0`: no history of a basic group is forwarded to the
+  newcomer.
+- `chats export-invite` exports a new invite link of the chat `--entity`
+  names (`messages.exportChatInvite`). `--title` names the link,
+  `--expire-date` is the Unix time it stops working at, `--usage-limit` how
+  many accounts can join with it. Without them the link never expires and has
+  no limit. Every run creates a new link; the command does not read the links
+  a chat already has.
+- An account without the right to add members or to export links gets
+  Telegram's refusal and exit code `2`. Nothing is retried, and the exit
+  codes mean what they mean for the forum commands above.
+
 ## Schema Drift (temporary)
 
 Telethon releases lag the live Telegram TL schema. When a channel's history

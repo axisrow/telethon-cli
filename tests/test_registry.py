@@ -1,5 +1,40 @@
-from telethon_cli import registry
+import json
+
+from telethon_cli import app, registry
 from telethon_cli.registry import CallableRecord
+
+
+def test_public_commands_include_the_curated_chat_writes():
+    offered = {
+        command.name: command
+        for command in registry.discover_public_commands()
+        if command.group == "chats"
+    }
+
+    assert [name for name in offered["add_member"].signature.parameters] == ["entity", "user"]
+    assert [name for name in offered["export_invite"].signature.parameters] == [
+        "entity", "title", "expire_date", "usage_limit"
+    ]
+    assert (offered["add_member"].cli_name, offered["add_member"].dotted_path) == (
+        "add-member", "telethon_cli.chats.add_member"
+    )
+    assert offered["add_member"].write is True
+    assert offered["export_invite"].write is True
+    # A reflected command is a method of the client, not a curated write.
+    assert offered["edit_admin"].write is False
+
+
+def test_registry_public_lists_the_curated_chat_writes(capsys):
+    assert app.main(["registry", "public", "--output", "json"]) == 0
+
+    listed = {(item["group"], item["command"]): item for item in json.loads(capsys.readouterr().out)}
+    assert listed["chats", "add-member"] == {
+        "group": "chats",
+        "command": "add-member",
+        "method": "add_member",
+        "path": "telethon_cli.chats.add_member",
+    }
+    assert listed["chats", "export-invite"]["path"] == "telethon_cli.chats.export_invite"
 
 
 def test_discover_project_callables_skips_missing_optional_packages_and_keeps_method_targets_usable(

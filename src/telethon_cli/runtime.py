@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 from telethon import TelegramClient
 from telethon.errors import RPCError
+from telethon.tl.functions.messages import AddChatUserRequest, ExportChatInviteRequest
 
 from .config import ENV_SESSION, load_client_config, resolve_client_config
 from .errors import CLIError, UncertainOutcomeError
@@ -30,7 +31,9 @@ except ImportError:  # pragma: no cover - covered once bootstrap runs
 # refused by it either.
 try:
     from telethon_floodgate import (
+        DEFAULT_RPC_OPERATIONS,
         TRANSIENT_FLOOD_WAIT_MAX_SEC,
+        RpcDispatchPolicy,
         TelegramRateLimitGate,
         TelegramRateLimitedError,
         attach_rpc_gate,
@@ -39,7 +42,19 @@ try:
     _GATE_ERRORS = (TelegramRateLimitedError,)
 except ImportError:  # pragma: no cover - covered once bootstrap runs
     TelegramRateLimitGate = attach_rpc_gate = TRANSIENT_FLOOD_WAIT_MAX_SEC = None
+    DEFAULT_RPC_OPERATIONS = RpcDispatchPolicy = None
     _GATE_ERRORS = ()
+
+
+# The shared Floodgate prices `InviteToChannelRequest`, the same write on a
+# supergroup or a channel, as an admin action, but does not know these two
+# requests of `chats add-member` and `chats export-invite`: unregistered, they
+# would fall into its permissive `default` bucket with a warn-once line. Drop
+# a row once a Floodgate release registers it.
+CHAT_WRITE_OPERATIONS = {
+    AddChatUserRequest: "rpc_admin_action",
+    ExportChatInviteRequest: "rpc_admin_action",
+}
 
 
 NO_AUTO_CONNECT_METHODS = frozenset({
@@ -199,6 +214,8 @@ def _attach_floodgate(client, account):
         )
     try:
         attach_rpc_gate(client, TelegramRateLimitGate(), account,
+                        policy=RpcDispatchPolicy(
+                            operations={**DEFAULT_RPC_OPERATIONS, **CHAT_WRITE_OPERATIONS}),
                         gate_wait_max_sec=TRANSIENT_FLOOD_WAIT_MAX_SEC, sleep=_gate_sleep)
     except Exception as exc:
         raise CLIError(
