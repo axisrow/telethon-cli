@@ -166,6 +166,11 @@ from settings and explicitly confirm the warning before using `call`,
 telethon-cli settings developer-mode --enable --accept-dangerous-features
 ```
 
+`call` never creates a `TelegramClient`: `call telethon.TelegramClient --method …`
+and a `$call` of `telethon.TelegramClient` are refused with exit code `2`,
+because a client made outside the CLI would have no Floodgate. Use the command
+for the method, or send a request with `--client-invoke`.
+
 Examples:
 
 ```bash
@@ -176,11 +181,6 @@ telethon-cli call telethon.tl.functions.help.GetConfigRequest --client-invoke --
 telethon-cli settings show --output json
 telethon-cli config show --output json
 ```
-
-`call` never creates a `TelegramClient`: `call telethon.TelegramClient --method …`
-and a `$call` of `telethon.TelegramClient` are refused with exit code `2`,
-because a client made outside the CLI would have no Floodgate. Use the command
-for the method, or send a request with `--client-invoke`.
 
 ## Forums
 

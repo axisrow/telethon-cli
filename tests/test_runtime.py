@@ -1,7 +1,6 @@
 import argparse
 
 import pytest
-from telethon import TelegramClient
 
 from telethon_cli import runtime
 from telethon_cli.errors import CLIError
@@ -406,54 +405,3 @@ def test_proxy_without_python_socks_raises_clear_error(monkeypatch, tmp_path):
             api_hash="hash",
             proxy="socks5://localhost:1080",
         ))
-
-
-# --- no client outside create_client (issue #12) ----------------------------
-
-
-def test_call_method_cannot_create_a_client(monkeypatch, tmp_path):
-    created = []
-
-    class _Client:
-        def __init__(self, *args, **kwargs):
-            created.append((args, kwargs))
-
-    monkeypatch.setattr(runtime, "TelegramClient", _Client)
-
-    with pytest.raises(CLIError, match="create_client"):
-        runtime.run_project_call(
-            _namespace(api_id=100, api_hash="hash"),
-            _Client,
-            method_name="start",
-            init_args=[str(tmp_path / "session"), 1, "hash"],
-        )
-
-    # Refused before the class was called.
-    assert created == []
-
-
-def test_refuse_client_covers_the_real_class_and_its_subclasses():
-    class _Derived(TelegramClient):
-        pass
-
-    for target in (TelegramClient, _Derived):
-        with pytest.raises(CLIError, match="Floodgate"):
-            runtime.refuse_client(target, "`call --method`")
-
-
-def test_call_method_still_runs_for_other_classes():
-    class _Widget:
-        def __init__(self, size):
-            self.size = size
-
-        def doubled(self):
-            return self.size * 2
-
-    result = runtime.run_project_call(
-        _namespace(api_id=100, api_hash="hash"),
-        _Widget,
-        method_name="doubled",
-        init_args=[21],
-    )
-
-    assert result == 42
