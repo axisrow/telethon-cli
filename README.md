@@ -399,9 +399,9 @@ to the real method by the test suite.
 - `messages send-read-acknowledge` reads the id off `message.id`, so an
   integer id, which its documentation admits, failed there. Integer ids now
   name what to read up to: the highest of them. An explicit `--max-id` keeps
-  its priority over `--message`, Message objects are left to Telethon, and an
-  empty or mixed list is refused, because an empty one would mark the whole
-  chat as read.
+  its priority over `--message` (`--max-id null` is none, and the ids are
+  read), Message objects are left to Telethon, and an empty or mixed list is
+  refused, because an empty one would mark the whole chat as read.
 
   ```bash
   telethon-cli messages send-read-acknowledge --entity me --message '[3, 10]'

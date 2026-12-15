@@ -640,8 +640,9 @@ def _read_acknowledge_max_id(command, bound, kwargs):
     attribute 'id'``, and an empty list asked for the whole chat to be read
     (issue #42). Ids now name what to read up to: the highest of them, which is
     what the method makes of them. An explicit ``--max-id`` keeps its priority
-    over ``--message``; Message objects are telethon's own to read."""
-    if command.name != "send_read_acknowledge" or "max_id" in kwargs:
+    over ``--message``; ``--max-id null`` is none, so there the ids are read.
+    Message objects are telethon's own to read."""
+    if command.name != "send_read_acknowledge" or kwargs.get("max_id") is not None:
         return
     message = bound.arguments.get("message")
     if message is None or _are_messages(message):

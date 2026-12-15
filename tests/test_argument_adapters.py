@@ -288,6 +288,29 @@ def test_an_explicit_max_id_keeps_its_priority_over_the_message(monkeypatch, tra
 
 
 @pytest.mark.parametrize(
+    "extra",
+    [
+        ("--message", "10", "--max-id", "null"),
+        ("--message", "[3, 10]", "--max-id", "null"),
+        ("--kwargs-json", '{"message": 10, "max_id": null}'),
+        ("--kwargs-json", '{"message": [3, 10], "max_id": null}'),
+    ],
+    ids=["an id", "a list of ids", "an id in JSON", "a list of ids in JSON"])
+def test_a_null_max_id_is_no_maximum_so_the_ids_are_read(monkeypatch, transport, capsys, extra):
+    """`--max-id null` is "not set", as for any parameter whose default is
+    None. Read as given, it let the ids through to telethon, which fell on
+    `message.id` after the client had connected."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_affected()]
+
+    code, captured = _run(monkeypatch, capsys, *READ, *extra)
+
+    assert (code, captured.err) == (0, ""), extra
+    assert [request.max_id for request in transport.requests] == [10]
+    _serialized(transport)
+
+
+@pytest.mark.parametrize(
     "message",
     [
         "[]",
