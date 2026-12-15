@@ -227,10 +227,13 @@ def _attach_floodgate(client, account):
 def create_client(namespace, **client_options):
     config = load_client_config(namespace)
     _ensure_session_directory(config.session)
-    kwargs = {}
+    # The client settings that were given; `client_options` (the write
+    # commands) still win over them.
+    options = dict(config.tuning)
     if config.proxy:
-        kwargs["proxy"] = _proxy_arg(config.proxy)
-    client = TelegramClient(config.session, config.api_id, config.api_hash, **kwargs, **client_options)
+        options["proxy"] = _proxy_arg(config.proxy)
+    options.update(client_options)
+    client = TelegramClient(config.session, config.api_id, config.api_hash, **options)
     _attach_floodgate(client, config.session)
     return client
 
