@@ -1,7 +1,9 @@
+import collections.abc
 import dataclasses
 import inspect
 import json
 from pathlib import Path
+import typing
 
 from .errors import CLIError
 from .resolver import import_dotted_path
@@ -11,6 +13,14 @@ try:
     from telethon.tl.tlobject import TLObject
 except ImportError:  # pragma: no cover - covered once bootstrap runs
     TLObject = None
+
+
+try:
+    import telethon.hints
+except ImportError:  # pragma: no cover - covered once bootstrap runs
+    telethon_hints = None
+else:
+    telethon_hints = telethon.hints
 
 
 def _call_from_spec(spec):
@@ -78,6 +88,85 @@ def parse_cli_value(value):
     except json.JSONDecodeError:
         return value
     return materialize_payload(decoded)
+
+
+_NOT_JSON = object()
+_PLAIN_TYPES = (str, int, float, bool)
+_TYPE_WORDS = {str: "text", int: "an integer", float: "a number", bool: "true or false"}
+
+
+def _resolve(annotation):
+    """telethon annotates with names it never evaluates (``hints.MessageLike``):
+    those stand for what ``telethon.hints`` defines."""
+    if isinstance(annotation, typing.ForwardRef):
+        annotation = getattr(annotation, "__forward_arg__", None)
+    if isinstance(annotation, str) and annotation.startswith("hints.") and telethon_hints is not None:
+        return getattr(telethon_hints, annotation[len("hints."):], annotation)
+    return annotation
+
+
+def scalar_types(annotation):
+    """The value types a flag may take by its parameter's annotation, or
+    ``None`` when the annotation does not settle it and the value keeps the
+    JSON-or-text reading: an object, no annotation, or text next to a number
+    (``EntityLike``, where a number is an id and text is a name).
+
+    The plain types (``str``, ``int``, ``float``, ``bool``) are returned, with
+    ``NoneType`` where ``None`` is allowed and ``int`` wherever ``float`` is.
+    """
+    if annotation is inspect.Parameter.empty:
+        return None
+    found = set()
+    pending = [annotation]
+    while pending:
+        item = _resolve(pending.pop())
+        if item in _PLAIN_TYPES or item is type(None):
+            found.add(item)
+        elif typing.get_origin(item) not in (typing.Callable, collections.abc.Callable):
+            # A callable's own types are not values the flag may take.
+            pending.extend(typing.get_args(item))
+
+    if float in found:
+        found.add(int)
+    if not found - {type(None)} or (str in found and int in found):
+        return None
+    return found
+
+
+def _describe_types(allowed):
+    kinds = [kind for kind in (bool, int, float, str) if kind in allowed]
+    if int in allowed and float in allowed:
+        kinds.remove(int)
+    return " or ".join(_TYPE_WORDS[kind] for kind in kinds)
+
+
+def parse_typed_value(value, annotation, flag):
+    """Reads a flag's text as the parameter's annotation says.
+
+    A JSON object or list, and a parameter whose annotation names no plain type
+    (an entity, a message id, a file), keep the JSON-or-text reading of
+    ``parse_cli_value``. For a plain type the value is of that type or the text
+    itself, never of another JSON type: ``--message 12345`` is the text "12345",
+    where it used to be the number.
+    """
+    allowed = scalar_types(annotation)
+    try:
+        decoded = json.loads(value)
+    except ValueError:
+        decoded = _NOT_JSON
+    if isinstance(decoded, (dict, list)) or allowed is None:
+        return parse_cli_value(value)
+    if decoded is not _NOT_JSON and type(decoded) in allowed:
+        return decoded
+    if bool in allowed:
+        lowered = value.lower()
+        if lowered in ("true", "1"):
+            return True
+        if lowered in ("false", "0"):
+            return False
+    elif str in allowed:
+        return value
+    raise CLIError("{} must be {}, not {!r}".format(flag, _describe_types(allowed), value))
 
 
 def _serialize_iterable(value):
