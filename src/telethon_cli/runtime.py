@@ -583,9 +583,10 @@ async def _disconnect(client):
     telethon's disconnect would still write that empty state over the
     session's saved positions (issue #27). For such a client the state save
     is skipped and the disconnect runs as usual."""
-    # ponytail: reads telethon's private `_message_box`; a build without it
-    # falls back to telethon's own save, and the daily coverage workflow
-    # flags the drift.
+    # ponytail: reads telethon's private `_message_box` and
+    # `_save_states_and_entities`; a build that renames them falls back to
+    # telethon's own save, and test_coverage_contract.py pins both names so
+    # the daily coverage job goes red instead.
     is_empty = getattr(getattr(client, "_message_box", None), "is_empty", None)
     if is_empty is not None and is_empty():
         async def _save_nothing():
