@@ -181,7 +181,8 @@ def _build_buttons(text, flag):
         rows = json.loads(text)
     except ValueError:
         rows = None
-    if rows and not isinstance(rows[0], list):
+    # A single row may be written flat; a bare scalar (5, true) is no list at all.
+    if isinstance(rows, list) and rows and not isinstance(rows[0], list):
         rows = [rows]
     if not isinstance(rows, list) or not all(isinstance(row, list) for row in rows):
         raise CLIError("{} must be JSON rows of buttons, not {!r}".format(flag, text))

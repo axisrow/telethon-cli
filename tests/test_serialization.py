@@ -176,6 +176,10 @@ def test_a_flat_list_of_buttons_is_one_row():
     "text, message",
     [
         ("OK", "--buttons must be JSON rows of buttons"),
+        ("5", "--buttons must be JSON rows of buttons"),
+        ("true", "--buttons must be JSON rows of buttons"),
+        ("2.5", "--buttons must be JSON rows of buttons"),
+        ('[["OK"], "x"]', "--buttons must be JSON rows of buttons"),
         ('[["OK", 5]]', "each button is a string"),
         ('[{"type": "nope", "text": "x"}]', "each button is a string"),
         ('[{"type": "url", "text": "x", "nonsense": 1}]', "the 'url' button takes other arguments"),
