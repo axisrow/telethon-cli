@@ -610,6 +610,17 @@ async def _write_async(namespace, operation, send):
     return result
 
 
+def _refuse_mistyped_arguments(command, args, kwargs):
+    """Before a client exists: a value its parameter's type does not take, from
+    flags and from ``--args-json``/``--kwargs-json`` alike (issues #38 #39
+    #40), by ``serialization.check_arguments``."""
+    from .serialization import check_arguments
+
+    signature = getattr(command, "signature", None)
+    if signature is not None:
+        check_arguments(signature, args, kwargs, command.name)
+
+
 def _read_set_proxy(command, args, kwargs):
     """``base set-proxy`` owns ``--proxy``: read it like the client flag of
     every other command, as a URL, and hand telethon what ``set_proxy`` takes.
@@ -630,6 +641,9 @@ def _read_set_proxy(command, args, kwargs):
 
 
 async def _run_public_command_async(namespace, command, args, kwargs):
+    # Before anything is made: a value of a type the method does not take is
+    # refused, for flags and for `--args-json`/`--kwargs-json` alike.
+    _refuse_mistyped_arguments(command, args, kwargs)
     proxy_url, args, kwargs = _read_set_proxy(command, args, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
