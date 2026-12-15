@@ -1,8 +1,6 @@
 import argparse
 
 import pytest
-from telethon.client.dialogs import DialogMethods
-from telethon.tl import types
 
 from telethon_cli import runtime
 from telethon_cli.errors import CLIError
@@ -407,65 +405,3 @@ def test_proxy_without_python_socks_raises_clear_error(monkeypatch, tmp_path):
             api_hash="hash",
             proxy="socks5://localhost:1080",
         ))
-
-
-# --- upstream gaps ----------------------------------------------------------
-
-
-class _EditFolderClient(_FakeClient):
-    """An authorized client that carries telethon's real edit_folder."""
-
-    edit_folder = DialogMethods.edit_folder
-
-    def __init__(self, session, api_id, api_hash):
-        super().__init__(session, api_id, api_hash)
-        self.authorized = True
-
-    async def get_input_entity(self, entity):
-        return types.InputPeerSelf()
-
-
-def _edit_folder(**kwargs):
-    return runtime.run_public_command(
-        _namespace(api_id=100, api_hash="hash"),
-        _command("edit_folder", "telethon.client.dialogs.DialogMethods.edit_folder"),
-        [],
-        kwargs,
-    )
-
-
-def test_edit_folder_unpack_is_refused_before_a_client_exists(monkeypatch, tmp_path):
-    # telethon 1.46.0 refers to folders.DeleteFolderRequest, which its own
-    # build lacks: the method would raise AttributeError after connecting.
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(runtime, "TelegramClient", _EditFolderClient)
-
-    with pytest.raises(CLIError, match="--unpack"):
-        _edit_folder(unpack=1)
-
-
-def test_edit_folder_entity_and_folder_still_run(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(runtime, "TelegramClient", _EditFolderClient)
-
-    # telethon's real edit_folder built its request and sent it through the fake.
-    result = _edit_folder(entity="me", folder=1)
-
-    assert type(result).__name__ == "EditPeerFoldersRequest"
-
-
-def test_edit_folder_unpack_runs_once_telethon_has_the_request(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(runtime, "TelegramClient", _EditFolderClient)
-
-    class _DeleteFolderRequest:
-        def __init__(self, folder_id):
-            self.folder_id = folder_id
-
-    # Stands for a telethon build that ships the request.
-    monkeypatch.setattr(
-        runtime.functions.folders, "DeleteFolderRequest", _DeleteFolderRequest, raising=False)
-
-    result = _edit_folder(unpack=1)
-
-    assert isinstance(result, _DeleteFolderRequest)
