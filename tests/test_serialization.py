@@ -3,11 +3,18 @@ import json
 import typing
 
 import pytest
-from telethon import TelegramClient
+from telethon import TelegramClient, utils
+from telethon.tl import types
 
 from telethon_cli import serialization
 from telethon_cli.errors import CLIError
-from telethon_cli.serialization import parse_json_input, parse_typed_value, scalar_types
+from telethon_cli.serialization import (
+    flag_hint,
+    materialize_payload,
+    parse_json_input,
+    parse_typed_value,
+    scalar_types,
+)
 
 
 def test_parse_json_input_wraps_file_read_errors(tmp_path):
@@ -122,3 +129,111 @@ def test_json_objects_and_lists_still_go_through_the_payload_helpers(monkeypatch
 def test_payload_helpers_in_a_flag_still_need_developer_mode():
     with pytest.raises(CLIError, match="developer mode"):
         parse_typed_value('{"$ref": "telethon.TelegramClient"}', str, "--x")
+
+
+# --- objects in flags, without developer mode (issue #17) -------------------
+
+
+def test_a_ref_or_call_under_telethon_tl_types_needs_no_developer_mode():
+    # There is no developer mode here: the gate would raise.
+    filter_class = materialize_payload({"$ref": "telethon.tl.types.ChannelParticipantsAdmins"})
+    peer = materialize_payload({"$call": {"path": "telethon.tl.types.PeerUser", "args": [7]}})
+
+    assert filter_class is types.ChannelParticipantsAdmins
+    assert type(peer) is types.PeerUser and peer.user_id == 7
+
+
+def test_a_ref_or_call_anywhere_else_still_needs_developer_mode():
+    with pytest.raises(CLIError, match="developer mode"):
+        materialize_payload({"$ref": "telethon.TelegramClient"})
+
+    with pytest.raises(CLIError, match="developer mode"):
+        materialize_payload({"$call": {"path": "telethon.utils.get_peer_id", "args": [1]}})
+
+
+def test_buttons_are_built_from_json_rows():
+    rows = parse_typed_value(
+        '[["OK", "Cancel"], [{"type": "url", "text": "Site", "url": "https://example.org"}]]',
+        "hints.MarkupLike",
+        "--buttons",
+    )
+
+    # A string is a text button; `url` makes telethon's inline URL button.
+    assert [[item.button.text for item in row] for row in rows[:1]] == [["OK", "Cancel"]]
+    assert type(rows[0][0].button).__name__ == "KeyboardButton"
+    url_button = rows[1][0]
+    assert (type(url_button).__name__, url_button.text) == ("KeyboardInlineButton", "Site")
+    assert url_button.type.url == "https://example.org"
+
+
+def test_a_flat_list_of_buttons_is_one_row():
+    rows = parse_typed_value('["OK"]', "hints.MarkupLike", "--buttons")
+
+    assert [[item.button.text for item in row] for row in rows] == [["OK"]]
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("OK", "--buttons must be JSON rows of buttons"),
+        ('[["OK", 5]]', "each button is a string"),
+        ('[{"type": "nope", "text": "x"}]', "each button is a string"),
+        ('[{"type": "url", "text": "x", "nonsense": 1}]', "the 'url' button takes other arguments"),
+        ('[{"type": "switch_inline"}]', "the 'switch_inline' button takes other arguments"),
+    ],
+)
+def test_buttons_that_do_not_fit_are_refused(text, message):
+    with pytest.raises(CLIError, match=message):
+        parse_typed_value(text, "hints.MarkupLike", "--buttons")
+
+
+def test_filter_takes_a_class_name():
+    participants = parse_typed_value(
+        "ChannelParticipantsAdmins", "types.TypeChannelParticipantsFilter", "--filter")
+    messages = parse_typed_value("InputMessagesFilterPhotoVideo", "types.TypeMessagesFilter", "--filter")
+
+    assert participants is types.ChannelParticipantsAdmins
+    assert messages is types.InputMessagesFilterPhotoVideo
+
+
+def test_an_unknown_filter_names_the_valid_ones():
+    with pytest.raises(CLIError, match="one of ChannelParticipantsAdmins"):
+        parse_typed_value("Nope", "types.TypeChannelParticipantsFilter", "--filter")
+
+    with pytest.raises(CLIError, match="--filter must be a filter class"):
+        parse_typed_value("[1]", "types.TypeChannelParticipantsFilter", "--filter")
+
+
+def test_key_and_iv_take_hex():
+    assert parse_typed_value("00ff", bytes, "--key") == b"\x00\xff"
+
+    with pytest.raises(CLIError, match="--iv must be hex"):
+        parse_typed_value("zz", bytes, "--iv")
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["--callback", "--progress-callback", "--code-callback", "--email-code-callback", "--event", "--use-cache"],
+)
+def test_what_a_flag_cannot_carry_is_refused_as_text(flag):
+    with pytest.raises(CLIError, match="which a flag cannot carry"):
+        parse_typed_value("something", inspect.Parameter.empty, flag)
+
+
+def test_what_a_flag_cannot_carry_still_comes_from_a_ref_in_developer_mode(monkeypatch):
+    monkeypatch.setattr(serialization, "ensure_developer_mode_enabled", lambda _feature_name: None)
+
+    assert materialize_payload({"$ref": "telethon.utils.get_peer_id"}) is utils.get_peer_id
+
+
+def test_flag_hint_says_what_the_flag_carries():
+    assert flag_hint("link_preview", bool) == "true or false"
+    assert flag_hint("limit", typing.Union[float, int]) == "a number"
+    assert flag_hint("max_id", int) == "an integer"
+    assert flag_hint("message", "hints.MessageLike") == "text"
+    assert flag_hint("buttons", "hints.MarkupLike") == "JSON rows of buttons"
+    assert flag_hint("filter", "types.TypeMessagesFilter") == "a filter class name"
+    assert flag_hint("key", bytes) == "hex"
+    assert flag_hint("callback", typing.Callable) == (
+        "a callable: only through $ref or $call in developer mode")
+    assert flag_hint("entity", "hints.EntityLike") is None

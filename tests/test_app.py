@@ -1,5 +1,8 @@
 import argparse
 
+import pytest
+from telethon.tl import types
+
 from conftest import _write_user_config
 from telethon_cli import app, runtime
 from telethon_cli.registry import CallableRecord
@@ -210,3 +213,45 @@ def test_a_ref_in_a_flag_without_developer_mode_exits_2(monkeypatch, capsys, pro
 
     assert code == 2
     assert "developer mode" in stderr
+
+
+# --- objects in flags, without developer mode (issue #17) -------------------
+
+
+def test_objects_are_built_for_telethon_without_developer_mode(monkeypatch, capsys, project_root):
+    code, call, _stderr = _run_command(
+        monkeypatch, capsys,
+        "messages", "send-message", "--entity", "me", "--message", "x", "--buttons", '[["OK"]]')
+    assert (code, type(call[2]["buttons"][0][0]).__name__) == (0, "Button")
+
+    code, call, _stderr = _run_command(
+        monkeypatch, capsys, "chats", "iter-participants", "--entity", "me",
+        "--filter", "ChannelParticipantsAdmins")
+    assert (code, call[2]["filter"]) == (0, types.ChannelParticipantsAdmins)
+
+    code, call, _stderr = _run_command(
+        monkeypatch, capsys, "uploads", "upload-file", "--file", "/tmp/x", "--key", "00ff")
+    assert (code, call[2]["key"]) == (0, b"\x00\xff")
+
+
+def test_an_object_flag_that_does_not_fit_exits_2(monkeypatch, capsys, project_root):
+    code, call, stderr = _run_command(
+        monkeypatch, capsys, "chats", "iter-participants", "--entity", "me", "--filter", "Nope")
+
+    assert (code, call) == (2, None)
+    assert "--filter must be a filter class" in stderr
+
+    code, _call, stderr = _run_command(
+        monkeypatch, capsys, "updates", "add-event-handler", "--callback", "handle")
+
+    assert (code, "which a flag cannot carry" in stderr) == (2, True)
+
+
+def test_help_says_what_each_flag_carries(capsys):
+    with pytest.raises(SystemExit):
+        app.build_parser().parse_args(["messages", "send-message", "--help"])
+    help_text = capsys.readouterr().out
+
+    assert "--link-preview LINK_PREVIEW" in help_text and "true or false" in help_text
+    assert "--message MESSAGE" in help_text and "text" in help_text
+    assert "--buttons BUTTONS" in help_text and "JSON rows of buttons" in help_text
