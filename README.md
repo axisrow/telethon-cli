@@ -432,9 +432,12 @@ The second command answers with the exported link (abridged):
 - A `types.Message` that carries media, given as `messages send-message
   --message` (it takes a `$call`), is resent through `send_file`: Telethon
   1.46.0 leaves `--noforwards`, `--clear-draft` and the other flags of the
-  `--file` branch out of that request. The CLI refuses it with exit code `2`
-  before a client exists and names the flags, like the next bullet. A Message
-  without media goes to the text request and is not refused.
+  `--file` branch out of that request, and `--attributes`, `--thumb`,
+  `--force-document`, `--supports-streaming` and `--nosound-video`, which only
+  the `--file` branch reads, go nowhere: a photo that already exists is resent
+  as a photo whatever `--force-document` says. The CLI refuses it with exit
+  code `2` before a client exists and names the flags, like the next bullet.
+  A Message without media goes to the text request and is not refused.
 - Telethon 1.46.0 accepts some `messages send-message` and `uploads send-file`
   flags but silently leaves them out of the request it sends: with `--file`,
   `send_message` forwards only part of its parameters to `send_file`, whose

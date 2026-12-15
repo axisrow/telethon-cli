@@ -152,7 +152,9 @@ _DROPPED_FLAGS = {
         )),
         # A Message that carries media: send_message hands it to send_file with
         # a subset of the flags, clear_draft left out too, and send_file
-        # swallows the rest. A Message without media goes to the text request.
+        # swallows the rest. The five only the file branch reads (see `text`)
+        # go nowhere: media that already exists is resent as it is. A Message
+        # without media goes to the text request.
         # ponytail: parse_mode and formatting_entities do not reach a Message
         # object either way (it brings its own text and entities) and are not
         # refused; add them when an audit asks for it.
@@ -161,6 +163,7 @@ _DROPPED_FLAGS = {
             "noforwards", "invert_media", "allow_paid_floodskip",
             "schedule_repeat_period", "allow_paid_stars", "suggested_post",
             "clear_draft",
+            "attributes", "thumb", "force_document", "supports_streaming", "nosound_video",
         )),
     },
     "send_file": {

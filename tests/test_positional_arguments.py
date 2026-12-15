@@ -160,26 +160,39 @@ def _message_object(**fields):
 
 WITH_MEDIA = _message_object(media={
     "$call": {"path": "telethon.tl.types.MessageMediaDice", "kwargs": {"value": 1, "emoticon": "🎲"}}})
+ATTRIBUTE = {"$call": {"path": "telethon.tl.types.DocumentAttributeFilename",
+                       "kwargs": {"file_name": "as.txt"}}}
 
 
 def test_send_message_of_a_message_with_media_leaves_the_flags_out(offline):
     """What telethon 1.46.0 itself does: a Message that carries media is handed
-    to send_file with a subset of the flags, and send_file swallows the rest."""
+    to send_file with a subset of the flags, and send_file swallows the rest.
+    The flags only the file branch reads go nowhere as well: a photo that
+    already exists is resent as it is, whatever force_document says."""
     offline.input_peers = {"me": types.InputPeerSelf()}
-    offline.answers = [_sent()]
-    message = types.Message(
-        id=1, peer_id=types.PeerUser(user_id=1), date=DATE, message="hi",
-        media=types.MessageMediaDice(value=1, emoticon="🎲"))
+    offline.answers = [_sent(), _sent()]
+    client = runtime.TelegramClient("qa", 100, "hash")
+    fields = dict(id=1, peer_id=types.PeerUser(user_id=1), date=DATE, message="hi")
 
-    asyncio.run(runtime.TelegramClient("qa", 100, "hash").send_message(
-        "me", message, noforwards=True, invert_media=True, clear_draft=True,
+    asyncio.run(client.send_message(
+        "me", types.Message(media=types.MessageMediaDice(value=1, emoticon="🎲"), **fields),
+        noforwards=True, invert_media=True, clear_draft=True,
         update_stickersets_order=True, allow_paid_floodskip=True, schedule_repeat_period=60))
+    (dice,) = offline.requests
+    assert isinstance(dice, SendMediaRequest)
+    assert (dice.noforwards, dice.invert_media, dice.clear_draft,
+            dice.update_stickersets_order, dice.allow_paid_floodskip,
+            dice.schedule_repeat_period) == (None, None, False, None, None, None)
 
-    (request,) = offline.requests
-    assert isinstance(request, SendMediaRequest)
-    assert (request.noforwards, request.invert_media, request.clear_draft,
-            request.update_stickersets_order, request.allow_paid_floodskip,
-            request.schedule_repeat_period) == (None, None, False, None, None, None)
+    photo = types.Photo(id=5, access_hash=6, file_reference=b"", date=DATE, sizes=[], dc_id=2)
+    asyncio.run(client.send_message(
+        "me", types.Message(media=types.MessageMediaPhoto(photo=photo), **fields),
+        force_document=True, attributes=[types.DocumentAttributeFilename(file_name="as.txt")],
+        thumb="thumb.jpg", supports_streaming=True, nosound_video=True))
+    # One request, so the thumb was not uploaded: the photo went as it is.
+    (resend,) = offline.requests[1:]
+    assert isinstance(resend, SendMediaRequest)
+    assert resend.media == types.InputMediaPhoto(types.InputPhoto(5, 6, b""))
 
 
 @pytest.mark.parametrize("arguments, refused", [
@@ -188,7 +201,13 @@ def test_send_message_of_a_message_with_media_leaves_the_flags_out(offline):
     (("--kwargs-json", json.dumps({"entity": "me", "message": WITH_MEDIA,
                                    "allow_paid_stars": 5, "schedule_repeat_period": 60})),
      ("--allow-paid-stars", "--schedule-repeat-period")),
-], ids=["flags", "kwargs-json"])
+    (("--entity", "me", "--message", json.dumps(WITH_MEDIA), "--force-document", "true",
+      "--supports-streaming", "true", "--nosound-video", "true"),
+     ("--force-document", "--supports-streaming", "--nosound-video")),
+    (("--kwargs-json", json.dumps({"entity": "me", "message": WITH_MEDIA,
+                                   "attributes": [ATTRIBUTE], "thumb": "thumb.jpg"})),
+     ("--attributes", "--thumb")),
+], ids=["flags", "kwargs-json", "file-branch-flags", "file-branch-kwargs"])
 def test_flags_a_message_with_media_drops_are_refused(offline, capsys, arguments, refused):
     offline.answers = [_sent()]
 
@@ -197,6 +216,20 @@ def test_flags_a_message_with_media_drops_are_refused(offline, capsys, arguments
     assert (code, captured.out) == (2, "")
     assert all(flag in captured.err for flag in refused), captured.err
     assert (offline.created, offline.requests) == ([], [])
+
+
+def test_a_message_with_media_still_resends_with_none_of_the_flags(offline, capsys):
+    """The row refuses the flags, not the resend."""
+    offline.input_peers = {"me": types.InputPeerSelf()}
+    offline.answers = [_sent()]
+
+    code, captured = _run(
+        capsys, "send_message", "--entity", "me", "--message", json.dumps(WITH_MEDIA))
+
+    assert (code, captured.err) == (0, "")
+    (request,) = offline.requests
+    assert isinstance(request, SendMediaRequest)
+    assert isinstance(request.media, types.InputMediaDice)
 
 
 def test_a_message_without_media_still_resends_with_noforwards(offline, capsys):
