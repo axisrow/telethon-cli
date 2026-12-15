@@ -1,7 +1,7 @@
 import argparse
 
 from conftest import _write_user_config
-from telethon_cli import app
+from telethon_cli import app, serialization
 from telethon_cli.registry import CallableRecord
 
 
@@ -128,3 +128,31 @@ def test_config_show_reports_flag_and_env_file_sources(monkeypatch, project_root
 
     assert payload["session"] == {"value": "flag-session", "source": "--session"}
     assert payload["api_id"] == {"value": "100", "source": "TG_API_ID in {}".format(env_file)}
+
+
+# --- a flag value refused while it is parsed ---------------------------------
+
+
+def test_dollar_ref_without_developer_mode_exits_2_without_a_traceback(project_root, capsys):
+    code = app.main([
+        "users", "get-entity",
+        "--entity", '{"$ref": "telethon.TelegramClient"}',
+        "--api-id", "1", "--api-hash", "x",
+    ])
+
+    assert code == 2
+    assert "developer mode" in capsys.readouterr().err
+
+
+def test_dollar_call_of_the_client_class_in_a_flag_exits_2_without_a_traceback(
+        project_root, capsys, monkeypatch):
+    monkeypatch.setattr(serialization, "ensure_developer_mode_enabled", lambda _feature_name: None)
+
+    code = app.main([
+        "users", "get-entity",
+        "--entity", '{"$call": {"path": "telethon.TelegramClient", "args": ["s", 1, "h"]}}',
+        "--api-id", "1", "--api-hash", "x",
+    ])
+
+    assert code == 2
+    assert "create_client" in capsys.readouterr().err

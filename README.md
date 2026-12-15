@@ -177,6 +177,11 @@ telethon-cli settings show --output json
 telethon-cli config show --output json
 ```
 
+`call` never creates a `TelegramClient`: `call telethon.TelethonClient --method …`
+and a `$call` of `telethon.TelegramClient` are refused with exit code `2`,
+because a client made outside the CLI would have no Floodgate. Use the command
+for the method, or send a request with `--client-invoke`.
+
 ## Forums
 
 Two write commands prepare a private forum for tests without a desktop client.

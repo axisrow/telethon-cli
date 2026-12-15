@@ -429,6 +429,20 @@ def run_public_command(namespace, command, args, kwargs):
     return _run(_run_public_command_async(namespace, command, args, kwargs))
 
 
+def refuse_client(value, feature):
+    """Refuses a TelegramClient: the class, a subclass, or an instance. Clients
+    exist only through ``create_client``; one made anywhere else has no
+    Floodgate, so a method that connects by itself would send ungated."""
+    is_client = isinstance(value, TelegramClient) or (
+        inspect.isclass(value) and issubclass(value, TelegramClient))
+    if is_client:
+        raise CLIError(
+            "{} cannot create a TelegramClient: clients exist only through `create_client`, "
+            "which attaches the Floodgate. Use the CLI command for the method, or send a "
+            "request with `call <TLRequest> --client-invoke`.".format(feature)
+        )
+
+
 def run_project_call(namespace, target, *, method_name=None, init_args=None,
                      init_kwargs=None, args=None, kwargs=None, client_invoke=False):
     init_args = [] if init_args is None else init_args
@@ -437,6 +451,7 @@ def run_project_call(namespace, target, *, method_name=None, init_args=None,
     kwargs = {} if kwargs is None else kwargs
 
     if inspect.isclass(target):
+        refuse_client(target, "`call --method`")
         _validate_call(target, init_args, init_kwargs, "{}.__init__".format(target.__qualname__))
         instance = target(*init_args, **init_kwargs)
 
