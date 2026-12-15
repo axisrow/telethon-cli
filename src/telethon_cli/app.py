@@ -466,7 +466,13 @@ def build_parser():
 
 def main(argv=None):
     parser = build_parser()
-    namespace = parser.parse_args(argv)
+    try:
+        namespace = parser.parse_args(argv)
+    except CLIError as exc:
+        # A flag value can be refused while it is parsed: a $ref/$call payload
+        # needs developer mode, and $call never creates a client.
+        print(str(exc), file=sys.stderr)
+        return 2
     if not hasattr(namespace, "handler"):
         parser.print_help(sys.stderr)
         return 1

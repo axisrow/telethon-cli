@@ -256,6 +256,11 @@ under `telethon.tl.types` (see "Flag values"):
 telethon-cli settings developer-mode --enable --accept-dangerous-features
 ```
 
+`call` never creates a `TelegramClient`: `call telethon.TelegramClient --method …`
+and a `$call` of `telethon.TelegramClient` are refused with exit code `2`,
+because a client made outside the CLI would have no Floodgate. Use the command
+for the method, or send a request with `--client-invoke`.
+
 Examples:
 
 ```bash
