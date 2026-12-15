@@ -442,7 +442,10 @@ The second command answers with the exported link (abridged):
   Telethon by the test suite, so a build that forwards the fields stops
   refusing. The check reads the call the method receives, so an album given
   to `uploads send-file` in `--args-json` (`["me", [file, file]]`) is refused
-  with `--buttons` or `--ttl` like one given by `--file`.
+  with `--buttons` or `--ttl` like one given by `--file`, and so is a
+  `types.Message` that carries media (`--message`, by `$call`): `send_message`
+  resends it through `send_file`, which would leave out `--noforwards`,
+  `--clear-draft` and the other flags of the `--file` branch.
 
 ## Schema Drift (temporary)
 

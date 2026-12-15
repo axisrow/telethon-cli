@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import telethon
 from telethon import TelegramClient
 from telethon.errors import RPCError
-from telethon.tl import functions
+from telethon.tl import functions, types
 from telethon.tl.functions.messages import AddChatUserRequest, ExportChatInviteRequest
 
 from .config import (
@@ -122,9 +122,10 @@ def _refuse_upstream_gap(method, kwargs):
 
 # What telethon 1.46.0 accepts in `send_message`/`send_file` but silently
 # leaves out of the request it builds: `send_message`'s file branch forwards a
-# subset to `send_file`, `send_file` puts no `**kwargs` key into the request
-# and its album branch drops the single-file options (telethon's
-# client/messages.py and client/uploads.py). tests/test_send_guards.py holds
+# subset to `send_file` (a Message that carries media takes the same road),
+# `send_file` puts no `**kwargs` key into the request and its album branch
+# drops the single-file options (telethon's client/messages.py and
+# client/uploads.py). tests/test_send_guards.py holds
 # every row to the real methods on a scripted sender, so a telethon that
 # starts forwarding a field turns its entry red. A flag set to a value other
 # than its default, whose parameter is listed for the branch, is refused
@@ -149,6 +150,18 @@ _DROPPED_FLAGS = {
             "schedule_repeat_period", "allow_paid_stars", "suggested_post",
             "buttons", "attributes", "thumb", "nosound_video",
         )),
+        # A Message that carries media: send_message hands it to send_file with
+        # a subset of the flags, clear_draft left out too, and send_file
+        # swallows the rest. A Message without media goes to the text request.
+        # ponytail: parse_mode and formatting_entities do not reach a Message
+        # object either way (it brings its own text and entities) and are not
+        # refused; add them when an audit asks for it.
+        "message": ("with a Message that carries media", (
+            "link_preview", "update_stickersets_order", "quick_reply_shortcut",
+            "noforwards", "invert_media", "allow_paid_floodskip",
+            "schedule_repeat_period", "allow_paid_stars", "suggested_post",
+            "clear_draft",
+        )),
     },
     "send_file": {
         # A single file: every named parameter reaches SendMediaRequest. The
@@ -162,12 +175,18 @@ _DROPPED_FLAGS = {
 
 
 def _send_branch(bound):
-    """The branch of ``send_message``/``send_file`` the bound ``file`` picks:
-    ``text`` (no file), ``file`` (one file), ``album`` (a list of files)."""
+    """The branch of ``send_message``/``send_file`` the bound arguments pick:
+    ``text`` (no file), ``file`` (one file), ``album`` (a list of files), or
+    ``message``: a ``types.Message`` that carries media, which ``send_message``
+    hands to ``send_file`` the way it hands a file."""
     file = bound.arguments.get("file")
-    if file is None:
-        return "text"
-    return "album" if telethon.utils.is_list_like(file) else "file"
+    if file is not None:
+        return "album" if telethon.utils.is_list_like(file) else "file"
+    message = bound.arguments.get("message")
+    if (isinstance(message, types.Message) and message.media
+            and not isinstance(message.media, types.MessageMediaWebPage)):
+        return "message"
+    return "text"
 
 
 def _refuse_dropped_flags(command, args, kwargs):

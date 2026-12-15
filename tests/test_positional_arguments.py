@@ -13,6 +13,7 @@ scripted sender, without network: what is asserted is the TLRequest that
 leaves the client, or that none was sent and no client was made.
 """
 import argparse
+import asyncio
 import datetime
 import inspect
 import json
@@ -142,6 +143,76 @@ def test_the_rest_of_the_branch_still_sends(
     (request,) = offline.requests
     assert isinstance(request, request_type)
     assert all(getattr(request, name) is not None for name in reaches)
+
+
+# --- a Message that carries media takes the road of a file (issue #29) --------
+
+
+def _message_object(**fields):
+    """A Message as a flag or `--kwargs-json` can carry it: built by `$call`."""
+    return {"$call": {"path": "telethon.tl.types.Message", "kwargs": dict({
+        "id": 1,
+        "peer_id": {"$call": {"path": "telethon.tl.types.PeerUser", "args": [1]}},
+        "date": 1767225600,
+        "message": "hi",
+    }, **fields)}}
+
+
+WITH_MEDIA = _message_object(media={
+    "$call": {"path": "telethon.tl.types.MessageMediaDice", "kwargs": {"value": 1, "emoticon": "🎲"}}})
+
+
+def test_send_message_of_a_message_with_media_leaves_the_flags_out(offline):
+    """What telethon 1.46.0 itself does: a Message that carries media is handed
+    to send_file with a subset of the flags, and send_file swallows the rest."""
+    offline.input_peers = {"me": types.InputPeerSelf()}
+    offline.answers = [_sent()]
+    message = types.Message(
+        id=1, peer_id=types.PeerUser(user_id=1), date=DATE, message="hi",
+        media=types.MessageMediaDice(value=1, emoticon="🎲"))
+
+    asyncio.run(runtime.TelegramClient("qa", 100, "hash").send_message(
+        "me", message, noforwards=True, invert_media=True, clear_draft=True,
+        update_stickersets_order=True, allow_paid_floodskip=True, schedule_repeat_period=60))
+
+    (request,) = offline.requests
+    assert isinstance(request, SendMediaRequest)
+    assert (request.noforwards, request.invert_media, request.clear_draft,
+            request.update_stickersets_order, request.allow_paid_floodskip,
+            request.schedule_repeat_period) == (None, None, False, None, None, None)
+
+
+@pytest.mark.parametrize("arguments, refused", [
+    (("--entity", "me", "--message", json.dumps(WITH_MEDIA), "--noforwards", "true",
+      "--clear-draft", "true"), ("--noforwards", "--clear-draft")),
+    (("--kwargs-json", json.dumps({"entity": "me", "message": WITH_MEDIA,
+                                   "allow_paid_stars": 5, "schedule_repeat_period": 60})),
+     ("--allow-paid-stars", "--schedule-repeat-period")),
+], ids=["flags", "kwargs-json"])
+def test_flags_a_message_with_media_drops_are_refused(offline, capsys, arguments, refused):
+    offline.answers = [_sent()]
+
+    code, captured = _run(capsys, "send_message", *arguments)
+
+    assert (code, captured.out) == (2, "")
+    assert all(flag in captured.err for flag in refused), captured.err
+    assert (offline.created, offline.requests) == ([], [])
+
+
+def test_a_message_without_media_still_resends_with_noforwards(offline, capsys):
+    """The row is for a Message that carries media: without it the message goes
+    to the text request, which forwards noforwards."""
+    offline.input_peers = {"me": types.InputPeerSelf()}
+    offline.answers = [_sent()]
+
+    code, captured = _run(
+        capsys, "send_message", "--entity", "me",
+        "--message", json.dumps(_message_object()), "--noforwards", "true")
+
+    assert (code, captured.err) == (0, "")
+    (request,) = offline.requests
+    assert isinstance(request, SendMessageRequest)
+    assert request.noforwards is True
 
 
 # --- get-messages reads one message by default, however the call is written (#30) --
