@@ -15,7 +15,7 @@ from pathlib import Path
 from . import tlgen
 from .config import DEFAULT_SESSION_DIR_NAME
 from .errors import CLIError
-from .runtime import _authorized_client, _prompt, _run
+from .runtime import _authorized_client, _disconnect, _prompt, _run
 from .settings import ensure_developer_mode_enabled, find_project_root
 
 try:
@@ -93,7 +93,7 @@ async def _probe_async(namespace, entity):
         else:
             unknown_ids.add(ctor_id)
     finally:
-        await client.disconnect()
+        await _disconnect(client)
     return {
         "unknown_constructor_ids": ["{:08x}".format(ctor_id) for ctor_id in sorted(unknown_ids)],
         "errors": unparsed_errors,
