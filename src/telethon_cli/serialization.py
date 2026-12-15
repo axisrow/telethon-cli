@@ -15,6 +15,16 @@ try:
 except ImportError:  # pragma: no cover - covered once bootstrap runs
     TLObject = None
 
+try:
+    from telethon.tl import types as telethon_types
+except ImportError:  # pragma: no cover - covered once bootstrap runs
+    telethon_types = None
+
+try:
+    from telethon.tl.custom.button import Button
+except ImportError:  # pragma: no cover - covered once bootstrap runs
+    Button = None
+
 
 try:
     import telethon.hints
@@ -51,17 +61,30 @@ def _call_from_spec(spec):
     return result
 
 
+# The constructors of telethon's TL layer are plain data: a `$ref` or `$call`
+# under telethon.tl.types needs no developer mode, so a flag can carry an
+# object. Everything else still does.
+DATA_PATHS = "telethon.tl.types."
+
+
+def _require_developer_mode_unless_data(path, feature_name):
+    if not (isinstance(path, str) and path.startswith(DATA_PATHS)):
+        ensure_developer_mode_enabled(feature_name)
+
+
 def materialize_payload(value):
     if isinstance(value, list):
         return [materialize_payload(item) for item in value]
 
     if isinstance(value, dict):
         if set(value) == {"$ref"}:
-            ensure_developer_mode_enabled("JSON $ref materialization")
+            _require_developer_mode_unless_data(value["$ref"], "JSON $ref materialization")
             return import_dotted_path(value["$ref"], project_only=False)
         if set(value) == {"$call"}:
-            ensure_developer_mode_enabled("JSON $call materialization")
-            return _call_from_spec(value["$call"])
+            spec = value["$call"]
+            path = spec.get("path") if isinstance(spec, dict) else None
+            _require_developer_mode_unless_data(path, "JSON $call materialization")
+            return _call_from_spec(spec)
         return {key: materialize_payload(item) for key, item in value.items()}
 
     return value
@@ -145,21 +168,140 @@ def _describe_types(allowed):
     return " or ".join(_TYPE_WORDS[kind] for kind in kinds)
 
 
+_UNBUILT = object()
+# The constructors of a button, by the `type` of its JSON object.
+_BUTTON_TYPES = (
+    "text", "inline", "url", "switch_inline", "auth",
+    "request_phone", "request_location", "request_poll", "game", "buy",
+)
+_FILTER_PREFIXES = ("ChannelParticipants", "InputMessagesFilter")
+
+
+def _build_buttons(text, flag):
+    """JSON rows of buttons: a string is a text button, an object is one of
+    ``Button``'s constructors named by ``type`` with the rest as its arguments."""
+    if Button is None:  # pragma: no cover - covered once bootstrap runs
+        raise CLIError("telethon is not installed; {} cannot be read".format(flag))
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        rows = None
+    # A single row may be written flat; a bare scalar (5, true) is no list at all.
+    if isinstance(rows, list) and rows and not isinstance(rows[0], list):
+        rows = [rows]
+    if not isinstance(rows, list) or not all(isinstance(row, list) for row in rows):
+        raise CLIError("{} must be JSON rows of buttons, not {!r}".format(flag, text))
+
+    buttons = []
+    for row in rows:
+        built = []
+        for item in row:
+            if isinstance(item, str):
+                built.append(Button.text(item))
+                continue
+            options = dict(item) if isinstance(item, dict) else None
+            if options is not None and set(options) <= {"$ref", "$call"}:
+                built.append(materialize_payload(options))
+                continue
+            kind = options.pop("type", None) if options is not None else None
+            if kind not in _BUTTON_TYPES:
+                raise CLIError(
+                    "{}: each button is a string, or an object with a `type` of {} and its "
+                    "arguments, not {!r}".format(flag, ", ".join(_BUTTON_TYPES), item))
+            try:
+                built.append(getattr(Button, kind)(**options))
+            except (AttributeError, TypeError, ValueError) as exc:
+                # The arguments are the user's: whatever telethon rejects them with.
+                raise CLIError("{}: the {!r} button takes other arguments ({})".format(
+                    flag, kind, exc)) from None
+        buttons.append(built)
+    return buttons
+
+
+def _build_filter(text, flag):
+    """A filter by class name: telethon takes the class or an instance of it."""
+    if telethon_types is not None and text.isidentifier():
+        candidate = getattr(telethon_types, text, None)
+        if inspect.isclass(candidate) and text.startswith(_FILTER_PREFIXES):
+            return candidate
+    names = [] if telethon_types is None else sorted(
+        name for name in dir(telethon_types) if name.startswith(_FILTER_PREFIXES))
+    raise CLIError(
+        "{} must be a filter class of telethon.tl.types, not {!r}: one of {}".format(
+            flag, text, ", ".join(names)))
+
+
+def _build_bytes(text, flag):
+    try:
+        return bytes.fromhex(text)
+    except ValueError:
+        raise CLIError("{} must be hex, as in 00ff, not {!r}".format(flag, text)) from None
+
+
+# Parameters that take an object the CLI builds out of the flag itself: what
+# the flag carries, and the builder.
+OBJECT_BUILDERS = {
+    "buttons": ("JSON rows of buttons", _build_buttons),
+    "filter": ("a filter class name", _build_filter),
+    "key": ("hex", _build_bytes),
+    "iv": ("hex", _build_bytes),
+}
+# Parameters that take something a flag cannot carry; only `$ref`/`$call` in
+# developer mode can bring it.
+NOT_FROM_A_FLAG = {
+    "callback": "a callable",
+    "code_callback": "a callable",
+    "email_code_callback": "a callable",
+    "progress_callback": "a callable",
+    "event": "a telethon.events builder",
+    "use_cache": "a class",
+}
+
+
+def flag_hint(parameter, annotation):
+    """One line for `--help`: what the flag carries, or ``None`` when its name
+    and the method's documentation say enough."""
+    if parameter in OBJECT_BUILDERS:
+        return OBJECT_BUILDERS[parameter][0]
+    if parameter in NOT_FROM_A_FLAG:
+        return "{}: only through $ref or $call in developer mode".format(NOT_FROM_A_FLAG[parameter])
+    allowed = scalar_types(annotation)
+    if allowed is None:
+        return None
+    if bool in allowed:
+        return "true or false"
+    if str in allowed:
+        return "text"
+    return "a number" if float in allowed else "an integer"
+
+
 def parse_typed_value(value, annotation, flag):
     """Reads a flag's text as the parameter's annotation says.
 
-    A JSON object or list, and a parameter whose annotation names no plain type
-    (an entity, a message id, a file), keep the JSON-or-text reading of
-    ``parse_cli_value``. For a plain type the value is of that type or the text
-    itself, never of another JSON type: ``--message 12345`` is the text "12345",
-    where it used to be the number.
+    A JSON object, and a parameter whose annotation names no plain type (an
+    entity, a message id), keep the JSON-or-text reading of ``parse_cli_value``.
+    For a plain type the value is of that type or the text itself, never of
+    another JSON type: ``--message 12345`` is the text "12345", where it used
+    to be the number. A parameter of ``OBJECT_BUILDERS`` gets its object built
+    from the flag; one of ``NOT_FROM_A_FLAG`` is refused as text.
     """
+    parameter = flag[len("--"):].replace("-", "_")
+    builder = OBJECT_BUILDERS.get(parameter, (None, None))[1]
     allowed = scalar_types(annotation)
     try:
         decoded = json.loads(value)
     except ValueError:
         decoded = _NOT_JSON
-    if isinstance(decoded, (dict, list)) or allowed is None:
+    if isinstance(decoded, dict) or (isinstance(decoded, list) and builder is None):
+        # An object ($ref, $call), or a list the annotation admits.
+        return parse_cli_value(value)
+    if builder is not None:
+        return builder(value, flag)
+    if allowed is None:
+        if parameter in NOT_FROM_A_FLAG:
+            raise CLIError(
+                "{} takes {}, which a flag cannot carry: bring it with $ref or $call in "
+                "developer mode".format(flag, NOT_FROM_A_FLAG[parameter]))
         return parse_cli_value(value)
     if decoded is not _NOT_JSON and type(decoded) in allowed:
         return decoded

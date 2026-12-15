@@ -24,6 +24,7 @@ from .runtime import (
 )
 from .schema import _handle_schema_patch, _handle_schema_status, auto_apply_override
 from .serialization import (
+    flag_hint,
     parse_cli_value,
     parse_json_input,
     parse_typed_value,
@@ -315,6 +316,8 @@ def build_parser():
                     "--{}".format(param.name.replace("_", "-")),
                     dest="param_{}".format(param.name),
                     default=MISSING,
+                    metavar=param.name.upper(),
+                    help=flag_hint(param.name, param.annotation),
                 )
 
             command_parser.set_defaults(
