@@ -463,7 +463,20 @@ def build_parser():
     return parser
 
 
+# The shared Floodgate needs Python 3.11+ and no request is sent without it,
+# so older interpreters are refused up front (issue #55) instead of failing
+# with a floodgate-install error they cannot act on.
+MIN_PYTHON = (3, 11)
+
+
 def main(argv=None):
+    if sys.version_info < MIN_PYTHON:
+        print(
+            "telethon-cli requires Python {}.{} or newer (the mandatory Floodgate needs it); "
+            "this interpreter is Python {}.".format(MIN_PYTHON[0], MIN_PYTHON[1], sys.version.split()[0]),
+            file=sys.stderr,
+        )
+        return 2
     parser = build_parser()
     try:
         namespace = parser.parse_args(argv)

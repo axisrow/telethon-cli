@@ -16,17 +16,26 @@ permissions:
 jobs:
   latest-telethon:
     runs-on: ubuntu-latest
+    strategy:
+      # The oldest supported Python too: reflection over the client differs
+      # across versions and dropped a staticmethod command on 3.8/3.9 while
+      # the contract test alone stayed green (issue #57).
+      matrix:
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
       - name: Install with the newest telethon
         run: python -m pip install -e '.[floodgate]' pytest
       - name: Installed telethon
         run: python -c "import telethon; print(telethon.__version__)"
-      - name: Coverage contract
+      - name: Coverage contract and the command matrix together
         # `shell: bash` runs with pipefail. The default `bash -e` does not, so
         # `tee` would hide the exit code of pytest and this step would never fail.
         shell: bash
-        run: python -m pytest tests/test_coverage_contract.py -q -rA | tee contract.log
+        run: python -m pytest tests/test_coverage_contract.py tests/test_command_matrix.py -q -rA | tee contract.log
       - name: Open or update the tracking issue
         if: failure()
         env:

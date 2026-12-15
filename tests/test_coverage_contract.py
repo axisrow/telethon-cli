@@ -49,14 +49,22 @@ def telethon_surface(client_cls=TelegramClient):
     """name -> (defining class, signature) of every public method of ``client_cls``.
 
     Walks the MRO most derived first, so the class recorded for a name is the
-    one ``getattr`` reaches.
+    one ``getattr`` reaches. The member is read off ``client_cls`` itself, not
+    out of the class ``__dict__``: a raw ``staticmethod`` descriptor is not
+    callable on Python before 3.10 (issue #57).
     """
-    surface = {}
+    owners = {}
     for cls in inspect.getmro(client_cls):
         for name, member in cls.__dict__.items():
-            if name.startswith("_") or isinstance(member, property) or not callable(member):
+            if name.startswith("_") or isinstance(member, property):
                 continue
-            surface.setdefault(name, (cls, inspect.signature(member)))
+            owners.setdefault(name, cls)
+
+    surface = {}
+    for name, cls in owners.items():
+        member = getattr(client_cls, name)
+        if callable(member):
+            surface[name] = (cls, inspect.signature(member))
     return surface
 
 
@@ -195,6 +203,50 @@ def test_new_mixin_becomes_a_command_and_a_gap_is_reported(monkeypatch):
     # Without the command, as while a new method is not exposed yet, the gap is named.
     gaps = coverage_gaps(surface, [command for command in commands if command.name != "send_story"])
     assert gaps["missing"] == ["send_story"]
+
+
+class _MarkupMixin:
+    """Stands for a static or class method a telethon upgrade adds (issue #57)."""
+
+    __module__ = "telethon.client.markup"
+
+    @staticmethod
+    def build_markup(buttons):
+        """Builds a reply markup."""
+
+    @classmethod
+    def default_markup(cls, rows):
+        """The default reply markup."""
+
+
+class _MarkupClient(_MarkupMixin, TelegramClient):
+    pass
+
+
+def test_static_and_class_methods_are_commands_without_a_self_flag(monkeypatch):
+    monkeypatch.setattr(registry, "TelegramClient", _MarkupClient)
+    registry.discover_public_commands.cache_clear()
+    try:
+        commands = registry.discover_public_commands()
+    finally:
+        registry.discover_public_commands.cache_clear()
+
+    special = {
+        command.name: command
+        for command in commands
+        if command.name in ("build_markup", "default_markup")
+    }
+    # The explicit presence is the regression: on Python < 3.10 the raw
+    # staticmethod descriptor is not callable, the command vanished, and the
+    # surface check repeated the same mistake and stayed green (issue #57).
+    assert sorted(special) == ["build_markup", "default_markup"]
+    assert {command.group for command in special.values()} == {"markup"}
+    # The signature comes from the attribute the client exposes: no self/cls flag.
+    assert list(special["build_markup"].signature.parameters) == ["buttons"]
+    assert list(special["default_markup"].signature.parameters) == ["rows"]
+
+    surface = telethon_surface(_MarkupClient)
+    assert not any(coverage_gaps(surface, commands).values()), contract_report(surface, commands)
 
 
 # --- what is not a method: the constructor and the properties (issue #13) ----
