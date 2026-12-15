@@ -405,3 +405,23 @@ def test_proxy_without_python_socks_raises_clear_error(monkeypatch, tmp_path):
             api_hash="hash",
             proxy="socks5://localhost:1080",
         ))
+
+
+def test_create_client_passes_client_tuning_and_write_options_win(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    captured = {}
+
+    def make_client(session, api_id, api_hash, **kwargs):
+        captured["kwargs"] = kwargs
+        return _FakeClient(session, api_id, api_hash)
+
+    monkeypatch.setattr(runtime, "TelegramClient", make_client)
+    monkeypatch.setenv("TG_TIMEOUT", "2.5")
+    monkeypatch.setenv("TG_AUTO_RECONNECT", "true")
+
+    runtime.create_client(
+        _namespace(api_id=100, api_hash="hash"),
+        auto_reconnect=False,
+    )
+
+    assert captured["kwargs"] == {"timeout": 2.5, "auto_reconnect": False}

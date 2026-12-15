@@ -82,6 +82,44 @@ python -m pip install 'telethon-cli[proxy]'
 
 Without it the CLI exits with an error instead of silently ignoring the proxy.
 
+### Client settings
+
+The rest of the `TelegramClient` constructor is configured the same way as
+the proxy: a flag on every command, a `TG_*` variable, or a key of the user
+config.
+
+| Setting | Flag | Variable | Value |
+|---|---|---|---|
+| Device model | `--device-model` | `TG_DEVICE_MODEL` | text |
+| System version | `--system-version` | `TG_SYSTEM_VERSION` | text |
+| App version | `--app-version` | `TG_APP_VERSION` | text |
+| Language code | `--lang-code` | `TG_LANG_CODE` | text, e.g. `en` |
+| System language code | `--system-lang-code` | `TG_SYSTEM_LANG_CODE` | text, e.g. `en` |
+| Request timeout | `--timeout` | `TG_TIMEOUT` | seconds |
+| Request retries | `--request-retries` | `TG_REQUEST_RETRIES` | integer |
+| Connection retries | `--connection-retries` | `TG_CONNECTION_RETRIES` | integer |
+| Retry delay | `--retry-delay` | `TG_RETRY_DELAY` | seconds |
+| Auto reconnect | `--auto-reconnect` | `TG_AUTO_RECONNECT` | `true` or `false` |
+| Flood sleep threshold | `--flood-sleep-threshold` | `TG_FLOOD_SLEEP_THRESHOLD` | seconds |
+
+A setting that is given nowhere is not passed to Telethon, so Telethon's own
+default applies. `telethon-cli config show` lists every setting with its source.
+
+The write commands (`forums create`, `forums create-topic`, `chats add-member`,
+`chats export-invite`) ignore `--request-retries`, `--auto-reconnect` and
+`--flood-sleep-threshold`: nothing they send is ever retried, whatever the
+settings say.
+
+`--timeout` is also a parameter of `dialogs conversation`. There the flag
+belongs to the method, and the connection timeout comes from `TG_TIMEOUT`.
+
+The other constructor parameters and the public properties are deliberately
+not exposed. Each reason is recorded in `CONSTRUCTOR_PARAM_STATUS`
+(`src/telethon_cli/config.py`) and `PROPERTY_STATUS`
+(`src/telethon_cli/registry.py`); the coverage contract test holds both
+tables to the Telethon signature, so a parameter added upstream is red until
+it gets a status.
+
 ### Floodgate
 
 Every command that talks to Telegram sends through the shared Floodgate

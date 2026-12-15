@@ -11,10 +11,17 @@ import inspect
 
 import telethon
 from telethon import TelegramClient
+from telethon.client.telegrambaseclient import TelegramBaseClient
 
 from telethon_cli import registry
 from telethon_cli.app import build_parser
-from telethon_cli.config import _CLIENT_ARGUMENTS
+from telethon_cli.config import (
+    CONSTRUCTOR_PARAM_STATUS,
+    ENV_KEY_ALIASES,
+    USER_CONFIG_ENV_KEYS,
+    _CLIENT_ARGUMENTS,
+)
+from telethon_cli.settings import USER_CONFIG_KEYS
 
 # The only commands that are not a method of the client: hand-written writes,
 # each with the reason it exists.
@@ -26,10 +33,11 @@ CURATED_COMMANDS = {
 FLAG_EXCEPTIONS = {
     ("send_file", "kwargs"): "forwarded through --kwargs-json",
 }
-# Method parameters that own a client flag, each with the reason. For that one
+# Method parameters that own a client flag, each with the reason. For that
 # command the connection reads the value from the environment instead.
 KNOWN_FLAG_COLLISIONS = {
     ("set_proxy", "--proxy"): "predates the client flag; the connection reads TG_PROXY",
+    ("conversation", "--timeout"): "the method's own per-reply timeout; the connection timeout comes from TG_TIMEOUT",
 }
 # Flags every command parser adds for itself: a parameter of the same name
 # would keep argparse from building the parser at all.
@@ -187,3 +195,47 @@ def test_new_mixin_becomes_a_command_and_a_gap_is_reported(monkeypatch):
     # Without the command, as while a new method is not exposed yet, the gap is named.
     gaps = coverage_gaps(surface, [command for command in commands if command.name != "send_story"])
     assert gaps["missing"] == ["send_story"]
+
+
+# --- what is not a method: the constructor and the properties (issue #13) ----
+#
+# A new parameter or property upstream is red until it has a status here:
+# "flag --x / TG_X" for one the CLI exposes, "excluded: <reason>" for one it
+# deliberately leaves alone.
+
+
+def public_properties(client_cls=TelegramClient):
+    """Names of the public properties of ``client_cls``, by its own reflection."""
+    return {
+        name
+        for cls in inspect.getmro(client_cls)
+        for name, member in cls.__dict__.items()
+        if not name.startswith("_") and isinstance(member, property)
+    }
+
+
+def test_every_constructor_parameter_has_a_status():
+    parameters = set(inspect.signature(TelegramBaseClient.__init__).parameters) - {"self"}
+
+    assert set(CONSTRUCTOR_PARAM_STATUS) == parameters
+
+
+def test_every_public_property_has_a_status():
+    assert set(registry.PROPERTY_STATUS) == public_properties()
+
+
+def test_exposed_status_names_a_real_flag_and_variable():
+    client_flags = {flag: options["dest"] for flag, options in _CLIENT_ARGUMENTS}
+    for status in list(CONSTRUCTOR_PARAM_STATUS.values()) + list(registry.PROPERTY_STATUS.values()):
+        if not status.startswith("flag "):
+            assert status.startswith("excluded: ") and len(status) > len("excluded: "), status
+            continue
+
+        flag, _separator, variable = status[len("flag "):].partition(" / ")
+        assert client_flags.get(flag, "").replace("_", "-") == flag[len("--"):], status
+        assert variable in ENV_KEY_ALIASES, status
+        assert variable in USER_CONFIG_ENV_KEYS.values(), status
+
+
+def test_user_config_accepts_exactly_the_client_settings():
+    assert set(USER_CONFIG_KEYS) == set(USER_CONFIG_ENV_KEYS)
