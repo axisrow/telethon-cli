@@ -209,10 +209,15 @@ def test_a_flag_at_its_default_value_is_not_refused(monkeypatch, transport, caps
 
 
 def test_single_file_buttons_still_reach_the_request(monkeypatch, transport, capsys):
-    """The album row of the table does not apply to a single file."""
+    """The album row of the table does not apply to a single file. From
+    `--kwargs-json` a button is a TL object brought with `$call`: a bare
+    string there is no button, which telethon drops and sends an empty
+    keyboard (issue #36)."""
     transport.input_peers = {"me": types.InputPeerSelf()}
     transport.answers = [_sent()]
-    payload = json.dumps({"file": DICE, "buttons": [["OK"]]})
+    button = {"$call": {"path": "telethon.tl.types.KeyboardButton", "kwargs": {
+        "text": "OK", "type": {"$call": {"path": "telethon.tl.types.ButtonTypeDefault"}}}}}
+    payload = json.dumps({"file": DICE, "buttons": [[button]]})
 
     code, captured = _run(
         monkeypatch, capsys,
@@ -221,7 +226,8 @@ def test_single_file_buttons_still_reach_the_request(monkeypatch, transport, cap
     assert (code, captured.err) == (0, "")
     (request,) = transport.requests
     assert isinstance(request, SendMediaRequest)
-    assert request.reply_markup is not None
+    assert [button.text for row in request.reply_markup.rows for button in row.buttons] == ["OK"]
+    bytes(request)
 
 
 def test_text_branch_still_sends_noforwards(monkeypatch, transport, capsys):

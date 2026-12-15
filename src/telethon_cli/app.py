@@ -313,7 +313,7 @@ def build_parser():
                     dest="param_{}".format(param.name),
                     default=MISSING,
                     metavar=param.name.upper(),
-                    help=flag_hint(param.name, param.annotation),
+                    help=flag_hint(param.name, param.annotation, command.name),
                 )
 
             command_parser.set_defaults(

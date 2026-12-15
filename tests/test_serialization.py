@@ -50,6 +50,8 @@ def test_scalar_types_reads_the_value_types_out_of_an_annotation():
     # No plain type at all: an object, a forward reference, nothing.
     assert scalar_types(typing.Optional["types.MessageEntityBold"]) is None
     assert scalar_types(inspect.Parameter.empty) is None
+    # The types of a list's items are not types of the flag itself (issue #38).
+    assert scalar_types(typing.List[int]) is None
 
 
 @pytest.mark.parametrize(
@@ -88,6 +90,8 @@ def test_scalar_types_reads_the_value_types_out_of_an_annotation():
         ("hints.EntityLike", "123", 123),
         ("hints.EntityLike", "me", "me"),
         (typing.Optional["types.MessageEntityBold"], "5", 5),
+        # A list the parameter takes as a list.
+        (typing.List[int], "[7]", [7]),
     ],
 )
 def test_parse_typed_value(annotation, text, expected):
@@ -107,11 +111,29 @@ def test_parse_typed_value(annotation, text, expected):
         (typing.Union[float, int], "null", "--x must be a number, not 'null'"),
         ("hints.DateLike", "tomorrow", "--x must be a number, not 'tomorrow'"),
         (bool, "maybe", "--x must be true or false, not 'maybe'"),
+        # A list is all the parameter takes (issue #38).
+        (typing.List[int], "7", "--x must be a list of integers, not '7'"),
+        (typing.List[int], "{}", "--x must be a list of integers"),
+        (typing.List[int], '["x"]', "--x must be a list of integers"),
     ],
 )
 def test_parse_typed_value_refuses_what_the_annotation_does_not_allow(annotation, text, message):
     with pytest.raises(CLIError, match=message):
         parse_typed_value(text, annotation, "--x")
+
+
+def test_a_count_is_whole_however_telethon_annotates_it():
+    """Telethon annotates `limit` as `float` only to allow `None`; the TL field
+    it reaches is an integer (issue #40)."""
+    assert parse_typed_value("1", float, "--limit", default=None) == 1
+    assert parse_typed_value("0", float, "--limit", default=None) == 0
+    assert parse_typed_value("null", float, "--limit", default=None) is None
+    for text in ("1.5", "NaN", "Infinity", "true"):
+        with pytest.raises(CLIError, match="--limit must be an integer, not '{}'".format(text)):
+            parse_typed_value(text, float, "--limit", default=None)
+
+    # A duration is a real number.
+    assert parse_typed_value("0.5", float, "--wait-time", default=None) == 0.5
 
 
 # --- an explicit null means the parameter's default of None (issue #30) ------
@@ -236,12 +258,22 @@ def test_a_builder_param_materializes_an_explicit_payload():
 
     assert type(markup).__name__ == "ReplyInlineMarkup"
     assert filter_class is types.ChannelParticipantsAdmins
-    # A list stays on the builder: its rows read $ref/$call themselves
-    # ($ref brings the class, as everywhere).
-    rows = parse_typed_value('[{"$ref": "telethon.tl.types.KeyboardButton"}]',
-                             typing.Optional["hints.MarkupLike"], "--buttons")
+    # A class in a row is no button: telethon would drop it without a word and
+    # build an empty keyboard (issue #36).
+    with pytest.raises(CLIError, match="is not a button"):
+        parse_typed_value('[{"$ref": "telethon.tl.types.KeyboardButton"}]',
+                          typing.Optional["hints.MarkupLike"], "--buttons")
 
-    assert rows[0][0] is types.KeyboardButton
+
+def test_a_null_for_a_builder_is_the_parameters_own_none():
+    # `build_reply_markup` takes None although it has no default.
+    assert parse_typed_value("null", typing.Optional["hints.MarkupLike"], "--buttons") is None
+    assert parse_typed_value("null", "types.TypeChannelParticipantsFilter", "--filter", default=None) is None
+    # So is `--code-callback null`: not set, like omitting the flag.
+    assert parse_typed_value("null", typing.Optional[typing.Callable[[], str]], "--code-callback", default=None) is None
+    # Hex is never None where the parameter's default says otherwise.
+    with pytest.raises(CLIError, match="--key must be hex"):
+        parse_typed_value("null", bytes, "--key", default=0)
 
 
 def test_a_ref_or_call_anywhere_else_still_needs_developer_mode():
@@ -253,24 +285,35 @@ def test_a_ref_or_call_anywhere_else_still_needs_developer_mode():
 
 
 def test_buttons_are_built_from_json_rows():
-    rows = parse_typed_value(
-        '[["OK", "Cancel"], [{"type": "url", "text": "Site", "url": "https://example.org"}]]',
-        "hints.MarkupLike",
-        "--buttons",
-    )
+    """Two keyboards, each checked by telethon's own ``build_reply_markup``:
+    normal and inline buttons cannot share one (issue #36)."""
+    normal = parse_typed_value('[["OK", "Cancel"]]', "hints.MarkupLike", "--buttons")
+    markup = TelegramClient.build_reply_markup(normal)
 
-    # A string is a text button; `url` makes telethon's inline URL button.
-    assert [[item.button.text for item in row] for row in rows[:1]] == [["OK", "Cancel"]]
-    assert type(rows[0][0].button).__name__ == "KeyboardButton"
-    url_button = rows[1][0]
-    assert (type(url_button).__name__, url_button.text) == ("KeyboardInlineButton", "Site")
-    assert url_button.type.url == "https://example.org"
+    assert type(markup).__name__ == "ReplyKeyboardMarkup"
+    assert [[button.text for button in row.buttons] for row in markup.rows] == [["OK", "Cancel"]]
+
+    inline = parse_typed_value(
+        '[{"type": "url", "text": "Site", "url": "https://example.org"}]', "hints.MarkupLike", "--buttons")
+    markup = TelegramClient.build_reply_markup(inline)
+
+    assert type(markup).__name__ == "ReplyInlineMarkup"
+    (button,) = markup.rows[0].buttons
+    assert (button.text, button.type.url) == ("Site", "https://example.org")
 
 
 def test_a_flat_list_of_buttons_is_one_row():
     rows = parse_typed_value('["OK"]', "hints.MarkupLike", "--buttons")
 
     assert [[item.button.text for item in row] for row in rows] == [["OK"]]
+
+
+def test_a_whole_keyboard_comes_from_its_type():
+    clear = parse_typed_value('{"type": "clear", "selective": true}', "hints.MarkupLike", "--buttons")
+    reply = parse_typed_value('{"type": "force_reply", "single_use": true}', "hints.MarkupLike", "--buttons")
+
+    assert (type(clear).__name__, clear.selective) == ("ReplyKeyboardHide", True)
+    assert (type(reply).__name__, reply.single_use) == ("ReplyKeyboardForceReply", True)
 
 
 @pytest.mark.parametrize(
@@ -281,10 +324,20 @@ def test_a_flat_list_of_buttons_is_one_row():
         ("true", "--buttons must be JSON rows of buttons"),
         ("2.5", "--buttons must be JSON rows of buttons"),
         ('[["OK"], "x"]', "--buttons must be JSON rows of buttons"),
+        ("{}", "--buttons must be JSON rows of buttons"),
         ('[["OK", 5]]', "each button is a string"),
         ('[{"type": "nope", "text": "x"}]', "each button is a string"),
         ('[{"type": "url", "text": "x", "nonsense": 1}]', "the 'url' button takes other arguments"),
         ('[{"type": "switch_inline"}]', "the 'switch_inline' button takes other arguments"),
+        # Nothing may vanish without a word (issue #36).
+        ("[{}]", "each button is a string"),
+        ("[[]]", "--buttons must hold at least one button"),
+        ("[]", "--buttons must hold at least one button"),
+        (
+            '[["OK"], [{"type": "url", "text": "Site", "url": "https://example.org"}]]',
+            "You cannot mix inline with normal buttons",
+        ),
+        ('{"type": "clear", "nonsense": 1}', "the 'clear' button takes other arguments"),
     ],
 )
 def test_buttons_that_do_not_fit_are_refused(text, message):
@@ -302,11 +355,24 @@ def test_filter_takes_a_class_name():
 
 
 def test_an_unknown_filter_names_the_valid_ones():
-    with pytest.raises(CLIError, match="one of ChannelParticipantsAdmins"):
+    with pytest.raises(CLIError, match="one of ChannelParticipantsRecent, ChannelParticipantsAdmins"):
         parse_typed_value("Nope", "types.TypeChannelParticipantsFilter", "--filter")
 
     with pytest.raises(CLIError, match="--filter must be a filter class"):
         parse_typed_value("[1]", "types.TypeChannelParticipantsFilter", "--filter")
+
+
+def test_a_filter_of_the_other_family_is_refused():
+    """Each method takes its own family: 18 message filters, 8 participants
+    filters (issue #37)."""
+    with pytest.raises(CLIError, match="--filter must be a filter class this method takes"):
+        parse_typed_value("ChannelParticipantsSearch", "types.TypeMessagesFilter", "--filter")
+
+    with pytest.raises(CLIError, match="one of ChannelParticipantsRecent"):
+        parse_typed_value("InputMessagesFilterPhotos", "types.TypeChannelParticipantsFilter", "--filter")
+
+    assert len(typing.get_args(types.TypeMessagesFilter)) == 18
+    assert len(typing.get_args(types.TypeChannelParticipantsFilter)) == 8
 
 
 def test_key_and_iv_take_hex():
@@ -333,12 +399,25 @@ def test_what_a_flag_cannot_carry_still_comes_from_a_ref_in_developer_mode(monke
 
 def test_flag_hint_says_what_the_flag_carries():
     assert flag_hint("link_preview", bool) == "true or false"
-    assert flag_hint("limit", typing.Union[float, int]) == "a number"
+    # A count is whole, though telethon annotates it as a number (issue #40).
+    assert flag_hint("limit", typing.Union[float, int]) == "an integer"
     assert flag_hint("max_id", int) == "an integer"
     assert flag_hint("message", "hints.MessageLike") == "text"
-    assert flag_hint("buttons", "hints.MarkupLike") == "JSON rows of buttons"
-    assert flag_hint("filter", "types.TypeMessagesFilter") == "a filter class name"
+    assert flag_hint("buttons", "hints.MarkupLike").startswith("JSON rows of buttons")
+    assert flag_hint("filter", "types.TypeMessagesFilter") == (
+        "a filter class name of this method's family: InputMessagesFilter* for `messages`, "
+        "ChannelParticipants* for `chats`")
     assert flag_hint("key", bytes) == "hex"
     assert flag_hint("callback", typing.Callable) == (
         "a callable: only through $ref or $call in developer mode")
     assert flag_hint("entity", "hints.EntityLike") is None
+    # A list is a list (issue #38), an object names its family and a working $call (issue #39).
+    assert flag_hint("ignored_ids", typing.List[int]) == "a list of integers"
+    assert flag_hint("ids", "typing.Union[int, typing.Sequence[int]]") == "an integer or a list of integers"
+    assert flag_hint("offset_date", "hints.DateLike", "iter_dialogs") == "Unix time in seconds, UTC"
+    assert flag_hint("offset_date", "hints.DateLike", "iter_messages") == "a number"
+    assert flag_hint("reply_to", typing.Optional["TypeInputReplyTo"], "forward_messages") == (
+        'a telethon.tl.types.TypeInputReplyTo object, brought with $call as in {"$call": {"path": '
+        '"telethon.tl.types.InputReplyToMessage", "kwargs": {"reply_to_msg_id": 9}}}')
+    # Telethon resolves `send_as` itself: a name or an id is right there.
+    assert flag_hint("send_as", typing.Optional["TypeInputPeer"], "forward_messages") is None
