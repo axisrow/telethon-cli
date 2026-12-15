@@ -1,7 +1,15 @@
 import argparse
+import asyncio
 import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
+from telethon import TelegramClient
+from telethon.sessions import SQLiteSession
 from telethon.tl import types
 from telethon.tl.functions.messages import GetHistoryRequest
 
@@ -317,7 +325,10 @@ def test_no_auto_connect_command_uses_single_client_instance(monkeypatch, tmp_pa
         {},
     )
 
-    assert result is None
+    # Nothing was ever connected: the command says so, and telethon's
+    # disconnect does not run as the command's method (issue #27). The
+    # shutdown still releases the client.
+    assert result == {"connected": False, "disconnected": False}
     assert len(created_clients) == 1
     assert created_clients[0].connected is False
     assert created_clients[0].disconnected is True
@@ -557,3 +568,107 @@ def test_iter_messages_keeps_its_own_default(monkeypatch, transport, capsys):
 
     assert (code, captured.err) == (0, "")
     assert transport.requests[0].limit == 100
+
+
+# --- the saved update state survives disconnect and failed connects (#27) ---
+
+
+def _seed_update_state(path, pts=122, qts=3, seq=17):
+    """Plants a saved update position in a fresh temporary SQLite session."""
+    session = SQLiteSession(str(path))
+    session.set_update_state(0, types.updates.State(
+        pts=pts,
+        qts=qts,
+        date=datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc),
+        seq=seq,
+        unread_count=0,
+    ))
+    session.save()
+    session.close()
+
+
+def _saved_update_state(path):
+    """Reads the update position back from the SQLite file, once it is closed."""
+    session = SQLiteSession(str(path))
+    try:
+        state = session.get_update_state(0)
+    finally:
+        session.close()
+    if state is None:
+        return None
+    return (state.pts, state.qts, state.seq)
+
+
+def test_base_disconnect_reports_nothing_to_disconnect_and_keeps_the_session(
+        monkeypatch, tmp_path):
+    """Issue #27, in a fresh process: `base disconnect` honestly reports that
+    a process that never connected has nothing to disconnect, and the saved
+    update position survives the run byte for byte."""
+    for key in ("TG_SESSION", "TG_PROXY", "TG_API_ID", "TG_API_HASH"):
+        monkeypatch.delenv(key, raising=False)
+    session = tmp_path / "acct.session"
+    _seed_update_state(session)
+    before = session.read_bytes()
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(runtime.__file__).resolve().parents[1])
+    process = subprocess.run(
+        [sys.executable, "-m", "telethon_cli", "base", "disconnect",
+         "--session", str(session), "--api-id", "100", "--api-hash", "hash",
+         "--output", "json"],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=120,
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert json.loads(process.stdout) == {"connected": False, "disconnected": False}
+    assert _saved_update_state(session) == (122, 3, 17)
+    assert session.read_bytes() == before
+
+
+@pytest.mark.parametrize("method", ["is_connected", "connect"])
+def test_failed_connect_keeps_the_saved_update_state(monkeypatch, tmp_path, method):
+    """Issue #27: an early connect failure must not overwrite the session's
+    saved positions with the empty state of the client that never connected."""
+    session = tmp_path / "acct.session"
+    _seed_update_state(session)
+
+    async def refuse_connect(self):
+        raise OSError("the network is down")
+
+    monkeypatch.setattr(TelegramClient, "connect", refuse_connect)
+
+    with pytest.raises(OSError, match="the network is down"):
+        runtime.run_public_command(
+            _namespace(api_id=100, api_hash="hash", session=str(session)),
+            _command(method, "telethon.client.telegrambaseclient.TelegramBaseClient." + method),
+            [],
+            {},
+        )
+
+    assert _saved_update_state(session) == (122, 3, 17)
+
+
+def test_connected_client_teardown_still_saves_its_update_state(tmp_path):
+    """The guard must not swallow the normal save: a client that holds an
+    update state persists it through the usual disconnect."""
+    session = tmp_path / "acct.session"
+    _seed_update_state(session)
+
+    client = runtime.create_client(_namespace(
+        api_id=100, api_hash="hash", session=str(session)))
+    # What a real connect leaves behind: the login's GetState in the box.
+    client._message_box.set_state(types.updates.State(
+        pts=130,
+        qts=4,
+        date=datetime.datetime(2026, 12, 2, tzinfo=datetime.timezone.utc),
+        seq=20,
+        unread_count=0,
+    ))
+
+    asyncio.run(runtime._disconnect(client))
+
+    assert _saved_update_state(session) == (130, 4, 20)

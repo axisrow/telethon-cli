@@ -497,7 +497,9 @@ for the one-to-one coverage, and `--help` says so next to them.
 
   A proxy it cannot connect through is refused with exit code `2`. The next
   command still reads its proxy from `--proxy` or `TG_PROXY`.
-- `base disconnect` has nothing to disconnect.
+- `base disconnect` has nothing to disconnect in a fresh process: it says so,
+  as `{"connected": false, "disconnected": false}`, and leaves the saved
+  session untouched.
 - `dialogs conversation` and `account takeout` return an object bound to the
   live client, which is gone when the command ends.
 - `updates on`, `updates add-event-handler` and `updates remove-event-handler`

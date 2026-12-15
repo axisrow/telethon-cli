@@ -383,7 +383,7 @@ async def _authorized_client(namespace, *, allow_interactive_login=True, client_
         return client
 
     if not allow_interactive_login:
-        await client.disconnect()
+        await _disconnect(client)
         raise CLIError(
             "No saved Telegram session was found for '{}'. Run `telethon-cli login` first."
             .format(load_client_config(namespace).session)
@@ -392,7 +392,7 @@ async def _authorized_client(namespace, *, allow_interactive_login=True, client_
     try:
         return await _authorize_client(client, namespace)
     except Exception:
-        await client.disconnect()
+        await _disconnect(client)
         raise
 
 
@@ -413,7 +413,7 @@ async def _login_async(namespace):
             "session": session,
         }
     finally:
-        await client.disconnect()
+        await _disconnect(client)
 
 
 async def _bot_login(namespace, bot_token):
@@ -429,7 +429,7 @@ async def _bot_login(namespace, bot_token):
             "session": load_client_config(namespace).session,
         }
     finally:
-        await client.disconnect()
+        await _disconnect(client)
 
 
 def logout(namespace):
@@ -452,7 +452,7 @@ async def _logout_async(namespace):
         if await client.is_user_authorized():
             logged_out = await client.log_out()
     finally:
-        await client.disconnect()
+        await _disconnect(client)
 
     removed_files = _remove_session_files(session)
     return {
@@ -470,7 +470,7 @@ async def _invoke_request_with_client(namespace, request):
     try:
         return await client(request)
     finally:
-        await client.disconnect()
+        await _disconnect(client)
 
 
 def refuse_client(value, feature):
@@ -576,7 +576,22 @@ def run_write(namespace, command, operation):
 
 async def _disconnect(client):
     """Closing the client must not decide what the write did: Telegram has
-    already answered, so a failure here is only reported."""
+    already answered, so a failure here is only reported.
+
+    A client that holds no update state — it never connected, or its connect
+    failed before Telegram answered — has nothing real to save, and
+    telethon's disconnect would still write that empty state over the
+    session's saved positions (issue #27). For such a client the state save
+    is skipped and the disconnect runs as usual."""
+    # ponytail: reads telethon's private `_message_box`; a build without it
+    # falls back to telethon's own save, and the daily coverage workflow
+    # flags the drift.
+    is_empty = getattr(getattr(client, "_message_box", None), "is_empty", None)
+    if is_empty is not None and is_empty():
+        async def _save_nothing():
+            pass  # telethon's `_save_states_and_entities`, minus the wipe
+
+        client._save_states_and_entities = _save_nothing
     try:
         await client.disconnect()
     except Exception as exc:
@@ -625,7 +640,13 @@ async def _run_public_command_async(namespace, command, args, kwargs):
     try:
         method = getattr(client, command.name)
         _validate_call(method, args, kwargs, command.dotted_path)
-        result = await _maybe_await(method(*args, **kwargs))
+        if command.name == "disconnect" and not client.is_connected():
+            # Nothing was ever connected in this process: running telethon's
+            # disconnect would only record an empty update state over the
+            # session's real positions (issue #27). Say so instead.
+            result = {"connected": False, "disconnected": False}
+        else:
+            result = await _maybe_await(method(*args, **kwargs))
         if proxy_url is not None:
             # The proxy now sits on a client that is about to be discarded, so
             # the command tries it: it connects through it and reports whether
@@ -653,7 +674,7 @@ async def _run_public_command_async(namespace, command, args, kwargs):
                 ) from exc
         return result
     finally:
-        await client.disconnect()
+        await _disconnect(client)
 
 
 def _default_get_messages_limit(command, args, kwargs):
