@@ -23,7 +23,13 @@ from .runtime import (
     run_write,
 )
 from .schema import _handle_schema_patch, _handle_schema_status, auto_apply_override
-from .serialization import parse_cli_value, parse_json_input, render_output
+from .serialization import (
+    flag_hint,
+    parse_cli_value,
+    parse_json_input,
+    parse_typed_value,
+    render_output,
+)
 from .settings import (
     DEVELOPER_MODE_CONFIRMATION,
     DEVELOPER_MODE_WARNING,
@@ -109,17 +115,29 @@ def _iter_signature_parameters(signature):
         yield param
 
 
-def _merge_flag_arguments(namespace, kwargs, parameter_names):
-    for name in parameter_names:
-        value = getattr(namespace, "param_{}".format(name))
-        if value is not MISSING:
-            kwargs[name] = value
+def _merge_flag_arguments(namespace, kwargs, command):
+    """Reads each flag of a public command as its parameter's annotation says."""
+    for param in _iter_signature_parameters(command.signature):
+        raw = getattr(namespace, "param_{}".format(param.name))
+        if raw is MISSING:
+            continue
+        # A curated write takes a str parameter as raw text (`forums create
+        # --title` does the same): a link named "null" or "2026" is a name,
+        # not JSON.
+        takes_text = command.write and (
+            param.annotation is str or str in getattr(param.annotation, "__args__", ())
+        )
+        if takes_text:
+            kwargs[param.name] = raw
+            continue
+        kwargs[param.name] = parse_typed_value(
+            raw, param.annotation, "--{}".format(param.name.replace("_", "-")))
 
 
 def _handle_public_command(namespace):
     args, kwargs = _load_call_arguments(namespace)
-    _merge_flag_arguments(namespace, kwargs, namespace.parameter_names)
     command = namespace.public_command
+    _merge_flag_arguments(namespace, kwargs, command)
     if command.write:
         # A curated write: its flags build the operation, and `run_write`
         # dispatches it once on an explicitly selected account.
@@ -285,26 +303,21 @@ def build_parser():
             _add_output_argument(command_parser)
             _add_json_arguments(command_parser)
 
-            parameter_names = []
+            # A flag keeps its text: it is read as the parameter's annotation
+            # says when the command runs (`_merge_flag_arguments`), where a
+            # refusal is a CLIError and not a traceback out of argparse.
             for param in _iter_signature_parameters(command.signature):
-                parameter_names.append(param.name)
-                # A curated write takes a str parameter as raw text (`forums
-                # create --title` does the same): a link named "null" or "2026"
-                # is a name, not JSON. Reflected commands keep JSON values.
-                takes_text = command.write and (
-                    param.annotation is str or str in getattr(param.annotation, "__args__", ())
-                )
                 command_parser.add_argument(
                     "--{}".format(param.name.replace("_", "-")),
                     dest="param_{}".format(param.name),
                     default=MISSING,
-                    type=str if takes_text else parse_cli_value,
+                    metavar=param.name.upper(),
+                    help=flag_hint(param.name, param.annotation),
                 )
 
             command_parser.set_defaults(
                 handler=_handle_public_command,
                 public_command=command,
-                parameter_names=tuple(parameter_names),
             )
 
     call_parser = subparsers.add_parser("call", help="Invoke any telethon/telethon_generator callable")

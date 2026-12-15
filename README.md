@@ -209,9 +209,61 @@ python -m telethon_cli registry public --output json
 telethon-cli users get-me --output json
 ```
 
+## Flag values
+
+Every command has one flag per parameter of its Telethon method, and the value
+of a flag is read as the parameter's type says:
+
+- **Text stays text**, whatever it looks like: `--message 12345` sends the
+  text `12345`, and `--message null` the word `null`. To pass text with
+  escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
+- **Numbers are checked**: `--limit 10`, `--wait-time 0.5`. A value that is not
+  a number is refused with exit code `2` (`--limit must be a number, not
+  'abc'`), and an integer parameter takes an integer only.
+- **Booleans are `true` or `false`** (also `1` or `0`): `--link-preview false`.
+  Anything else is refused.
+- **`null` is allowed only for a parameter Telethon marks optional**, where it
+  means "not set": `--parse-mode null`. For any other parameter it is text.
+
+A parameter whose type does not settle the reading keeps the older one: the
+value is JSON when it is valid JSON, otherwise the text itself. That is the
+case for entities, message references, filters, buttons and other objects, and
+for text next to a number (`EntityLike`: a number is an id, text is a name), so
+`--entity -1001234567890` is a number and `--entity @channel` a name. It is
+also the case where Telethon leaves an annotation unevaluated, and for the
+curated write commands, whose text parameters are always taken as written.
+
+Some objects can be given without developer mode:
+
+- `--buttons` takes JSON rows. A string is a text button; an object is one of
+  Telethon's button constructors, named by `type`, with its arguments:
+
+  ```bash
+  telethon-cli messages send-message --entity me --message "Choose" --buttons '[["OK", "Cancel"], [{"type": "url", "text": "Site", "url": "https://example.org"}]]'
+  ```
+
+- `--filter` takes the name of a filter class: `ChannelParticipantsAdmins`,
+  `InputMessagesFilterPhotoVideo`, and so on. An unknown name is refused with
+  the list of valid ones.
+- `--key` and `--iv` take hex: `00ff`.
+- A `$ref` or `$call` under `telethon.tl.types` is always allowed, because
+  those are plain constructors:
+  `--entity '{"$call": {"path": "telethon.tl.types.PeerUser", "args": [7]}}'`.
+  Anywhere else, `$ref` and `$call` still need developer mode.
+
+What a flag cannot carry at all, such as a callback or an event builder, is
+refused with a message that says so, and `--help` marks the flag.
+
+`--help` also says what every flag carries: `text`, `an integer`, `a number`,
+`true or false`, or the form of an object.
+
+`--args-json` and `--kwargs-json` are not affected: they carry values that are
+already JSON.
+
 Dangerous features are gated behind project-wide developer mode. Enable it once
 from settings and explicitly confirm the warning before using `call`,
-`registry project`, `$ref`, or `$call` payload helpers:
+`registry project`, or the `$ref` and `$call` payload helpers anywhere but
+under `telethon.tl.types` (see "Flag values"):
 
 ```bash
 telethon-cli settings developer-mode --enable --accept-dangerous-features
