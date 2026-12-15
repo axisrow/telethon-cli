@@ -429,8 +429,6 @@ def _refuse_upstream_gap(method, kwargs):
 
 
 async def _run_public_command_async(namespace, command, args, kwargs):
-    # Before a client exists: a branch telethon cannot run must not connect.
-    _refuse_upstream_gap(command.name, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
     else:
@@ -445,6 +443,8 @@ async def _run_public_command_async(namespace, command, args, kwargs):
 
 
 def run_public_command(namespace, command, args, kwargs):
+    # Before a client exists: a branch telethon cannot run must not connect.
+    _refuse_upstream_gap(command.name, kwargs)
     return _run(_run_public_command_async(namespace, command, args, kwargs))
 
 
