@@ -84,7 +84,14 @@ def ensure_developer_mode_enabled(feature_name, start_path=None):
 
 USER_CONFIG_DIRECTORY = "telethon-cli"
 USER_CONFIG_FILE_NAME = "config.json"
-USER_CONFIG_KEYS = ("api_id", "api_hash", "session", "password", "proxy")
+USER_CONFIG_KEYS = (
+    "api_id", "api_hash", "session", "password", "proxy",
+    # The client settings of config.CLIENT_TUNING, spelled here as well:
+    # config imports this module, and a test holds the two lists equal.
+    "device_model", "system_version", "app_version", "lang_code", "system_lang_code",
+    "timeout", "request_retries", "connection_retries", "retry_delay",
+    "auto_reconnect", "flood_sleep_threshold",
+)
 
 
 def user_config_path(environ=None):

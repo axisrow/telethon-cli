@@ -37,6 +37,15 @@ CURATED_WRITES = (
     ("chats", export_invite),
 )
 
+# Every public property of the client: how the CLI exposes it, or why it does
+# not. tests/test_coverage_contract.py holds the table to the classes.
+PROPERTY_STATUS = {
+    "flood_sleep_threshold": "flag --flood-sleep-threshold / TG_FLOOD_SLEEP_THRESHOLD",
+    "parse_mode": "excluded: the send commands take --parse-mode per call; no other command formats text",
+    "loop": "excluded: process-level, the CLI owns the event loop",
+    "disconnected": "excluded: resolves when the connection drops; nothing outlives a command",
+}
+
 
 @dataclass(frozen=True)
 class CallableRecord:
