@@ -8,7 +8,7 @@ import typing
 
 from .errors import CLIError
 from .resolver import import_dotted_path
-from .runtime import refuse_client
+from .runtime import LOCATION_FORM, MEDIA_FORM, refuse_client
 from .settings import ensure_developer_mode_enabled
 
 try:
@@ -278,10 +278,51 @@ NOT_FROM_A_FLAG = {
     "use_cache": "a class",
 }
 
+# What a flag carries where its parameter's annotation does not say (issue
+# #45): telethon annotates the download methods with `FileLike`, `OutFileLike`
+# and `MessageLike`, which all read as text, although the input location casts
+# from no text, the output is a path, and a message is an object or a file id.
+# Keyed by method too: `file` is the input of `iter_download` and the output
+# of the rest.
+_BYTES_INSTEAD = (
+    "; for the bytes instead of a file, give the type itself, "
+    "'{\"$ref\": \"builtins.bytes\"}' (developer mode)")
+FLAG_HINTS = {
+    "download_file": {
+        "input_location": (
+            "the file location, which is never text (a path is not one): a $call of "
+            "telethon.tl.types, which needs no developer mode, such as '{}', or the Document "
+            "or Photo itself".format(LOCATION_FORM)),
+        "file": "the output path (an existing file is overwritten); omitted, the bytes are returned",
+    },
+    "iter_download": {
+        "file": "the file location to read, like `download-file --input-location`; never text",
+    },
+    "download_media": {
+        "message": (
+            "the media to download: a $call of telethon.tl.types, which needs no developer "
+            "mode, such as '{}', or a Bot API file id; a message id is not looked "
+            "up".format(MEDIA_FORM)),
+        "file": (
+            "the output path or directory (an existing file is overwritten); omitted, the media "
+            "is saved in the current directory under its own name" + _BYTES_INSTEAD),
+    },
+    "download_profile_photo": {
+        "file": (
+            "the output path or directory (an existing file is overwritten); omitted, the photo "
+            "is saved in the current directory under the profile's name" + _BYTES_INSTEAD),
+    },
+}
 
-def flag_hint(parameter, annotation):
+
+def flag_hint(parameter, annotation, method=None):
     """One line for `--help`: what the flag carries, or ``None`` when its name
-    and the method's documentation say enough."""
+    and the method's documentation say enough. ``method`` is the name of the
+    Telethon method the parameter belongs to: ``FLAG_HINTS`` says what a
+    parameter carries where its annotation does not."""
+    override = FLAG_HINTS.get(method, {}).get(parameter)
+    if override is not None:
+        return override
     if parameter in OBJECT_BUILDERS:
         return OBJECT_BUILDERS[parameter][0]
     if parameter in NOT_FROM_A_FLAG:

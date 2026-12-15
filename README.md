@@ -303,6 +303,61 @@ telethon-cli settings show --output json
 telethon-cli config show --output json
 ```
 
+## Downloads
+
+`download-file`, `iter-download` and `download-media` take an input that is
+not text, and where the output goes differs between the commands. `--help`
+says what each of their flags carries.
+
+**The file location.** `download-file --input-location` and `iter-download
+--file` take a location, never a path: text is refused with exit code `2`
+before a client exists. Telethon opens the output file before it reads the
+location, so a wrong one used to empty that file and then fail. A location is
+an input file location of `telethon.tl.types`, or the `Document` or `Photo`
+itself, given as a `$call`:
+
+```bash
+telethon-cli downloads download-file --input-location '{"$call": {"path": "telethon.tl.types.InputDocumentFileLocation", "kwargs": {"id": 123, "access_hash": 456, "file_reference": "", "thumb_size": ""}}}'
+```
+
+`id` and `access_hash` are in the output of `messages get-messages`, under
+`media.document` of the message. A real `file_reference` is bytes, which a
+`$call` carries in developer mode only:
+`"file_reference": {"$call": {"path": "builtins.bytes.fromhex", "args": ["…"]}}`,
+with the hex from the same output.
+
+**The output.** `--file` is the path to write, and an existing file is
+overwritten. Without it:
+
+- `download-file` answers the bytes, as hex: `{"__type__": "bytes", "hex": …}`.
+- `iter-download` answers the chunks in order, each in the same form, however
+  Telethon fetched them (`--chunk-size`, `--offset`). On its indirect branch
+  they used to come back as `<memory at 0x…>`.
+- `download-media` saves the media in the current directory under its file
+  name (`document_<date>` if it has none) and `download-profile-photo` under
+  the profile's name, and answers the path. For their bytes pass the type
+  itself, `--file '{"$ref": "builtins.bytes"}'` (developer mode); the text
+  `bytes` is a path, like any other text.
+- With a path, `download-file` answers `null`: the file is the result.
+
+`download-profile-photo --entity <user, chat or channel>` needs no location:
+it reads the photo from the entity itself.
+
+**The media.** `download-media --message` takes the media itself. A message id
+is not looked up: a number, or text that is no Bot API file id, is refused
+with exit code `2` instead of Telethon's silent `null`. The media is a Bot API
+file id, or the message's `MessageMediaDocument` or `MessageMediaPhoto` as a
+`$call` of `telethon.tl.types`:
+
+```bash
+telethon-cli downloads download-media --message '{"$call": {"path": "telethon.tl.types.MessageMediaDocument", "kwargs": {"document": {"$call": {"path": "telethon.tl.types.Document", "kwargs": {"id": 123, "access_hash": 456, "file_reference": "", "date": "2026-01-01 00:00:00", "mime_type": "application/pdf", "size": 1234, "dc_id": 2, "attributes": []}}}}}}' --file report.pdf
+```
+
+The values of `document` are in the output of `messages get-messages`.
+
+`iter-download --limit` counts chunks, and `0` is refused (see "Known
+upstream gaps").
+
 ## Coverage contract
 
 The command tree mirrors the public `TelegramClient` API one to one: every
@@ -426,6 +481,10 @@ The second command answers with the exported link (abridged):
   not refused, and the check is held to the real methods of the installed
   Telethon by the test suite, so a build that forwards the fields stops
   refusing.
+- `downloads iter-download --limit 0` does not work with Telethon 1.46.0:
+  `iter_download` computes `offset % limit` before its first request and
+  divides by zero. The CLI refuses the command with exit code `2` before a
+  client exists and says why; any other limit runs as Telethon runs it.
 
 ## Schema Drift (temporary)
 
