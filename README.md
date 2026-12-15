@@ -196,6 +196,33 @@ python -m telethon_cli registry public --output json
 telethon-cli users get-me --output json
 ```
 
+## Flag values
+
+Every command has one flag per parameter of its Telethon method, and the value
+of a flag is read as the parameter's type says:
+
+- **Text stays text**, whatever it looks like: `--message 12345` sends the
+  text `12345`, and `--message null` the word `null`. To pass text with
+  escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
+- **Numbers are checked**: `--limit 10`, `--wait-time 0.5`. A value that is not
+  a number is refused with exit code `2` (`--limit must be a number, not
+  'abc'`), and an integer parameter takes an integer only.
+- **Booleans are `true` or `false`** (also `1` or `0`): `--link-preview false`.
+  Anything else is refused.
+- **`null` is allowed only for a parameter Telethon marks optional**, where it
+  means "not set": `--parse-mode null`. For any other parameter it is text.
+
+A parameter whose type does not settle the reading keeps the older one: the
+value is JSON when it is valid JSON, otherwise the text itself. That is the
+case for entities, message references, filters, buttons and other objects, and
+for text next to a number (`EntityLike`: a number is an id, text is a name), so
+`--entity -1001234567890` is a number and `--entity @channel` a name. It is
+also the case where Telethon leaves an annotation unevaluated, and for the
+curated write commands, whose text parameters are always taken as written.
+
+`--args-json` and `--kwargs-json` are not affected: they carry values that are
+already JSON.
+
 Dangerous features are gated behind project-wide developer mode. Enable it once
 from settings and explicitly confirm the warning before using `call`,
 `registry project`, `$ref`, or `$call` payload helpers:
