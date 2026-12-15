@@ -751,7 +751,7 @@ async def _run_public_command_async(namespace, command, args, kwargs):
             result = {"connected": False, "disconnected": False}
         else:
             if command.name == "edit_admin":
-                await _refuse_rights_a_normal_group_cannot_hold(client, args, kwargs)
+                await _refuse_rights_a_normal_group_cannot_hold(client, command, args, kwargs)
             result = await _maybe_await(method(*args, **kwargs))
         if proxy_url is not None:
             # The proxy now sits on a client that is about to be discarded, so
@@ -783,25 +783,51 @@ async def _run_public_command_async(namespace, command, args, kwargs):
         await _disconnect(client)
 
 
-async def _refuse_rights_a_normal_group_cannot_hold(client, args, kwargs):
+async def _refuse_rights_a_normal_group_cannot_hold(client, command, args, kwargs):
     """``chats edit-admin`` in a normal group: the group has only the overall
-    admin status, no rights per permission. Telethon 1.46.0 derives that status
-    from the rights and crashes on the way (``KeyError: 'change_info'``); what
-    it means to do would turn ``--pin-messages`` into a full admin. Without an
-    explicit ``--is-admin`` nothing is sent: the choice is asked for, once the
-    peer is resolved and before the request (issue #43). A supergroup keeps
-    its granular rights."""
-    if kwargs.get("is_admin") is not None:
+    admin status, and telethon 1.46.0 sends that status alone there, leaving
+    every right flag out of the request. Without ``--is-admin`` it derives the
+    status from the rights and crashes on the way (``KeyError: 'change_info'``);
+    with one, it would send the opposite of what was asked (``--is-admin false
+    --pin-messages true`` removes the admin status). So nothing is sent without
+    an explicit ``--is-admin``, nor with a right flag next to one: the peer has
+    to be resolved to tell a group from a supergroup, so the refusal comes
+    after the client and before the request (issue #43). A supergroup keeps
+    its rights per permission."""
+    is_admin = kwargs.get("is_admin")
+    rights = _right_flags(command, kwargs)
+    if is_admin is not None and not rights:
         return
     entity = args[0] if args else kwargs.get("entity")
     if entity is None:
         return
-    if isinstance(await client.get_input_entity(entity), types.InputPeerChat):
+    if not isinstance(await client.get_input_entity(entity), types.InputPeerChat):
+        return
+    if is_admin is None:
         raise CLIError(
             "`chats edit-admin` in a normal group has only the overall admin status, no right "
             "per permission: a permission flag would either fail or make the user a full "
             "admin. Say which it is: --is-admin true (admin with every right) or --is-admin "
             "false. Nothing was changed.")
+    raise CLIError(
+        "`chats edit-admin` in a normal group has only the overall admin status: telethon would "
+        "leave {} out of the request and send --is-admin {} alone, which {}. Drop the right "
+        "flags, or grant them in a supergroup. Nothing was changed.".format(
+            ", ".join(rights), "true" if is_admin else "false",
+            "makes the user an admin with every right" if is_admin else "removes the admin status"))
+
+
+def _right_flags(command, kwargs):
+    """The flags ``edit_admin`` was given besides ``entity``, ``user`` and
+    ``--is-admin``, by the method's own signature, set to something. They are
+    all keyword-only, so they are in ``kwargs`` however they were given."""
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return []
+    return ["--{}".format(name.replace("_", "-"))
+            for name, value in kwargs.items()
+            if name in signature.parameters and name not in ("entity", "user", "is_admin")
+            and value is not None]
 
 
 def _default_get_messages_limit(command, args, kwargs):

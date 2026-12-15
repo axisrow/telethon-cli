@@ -346,6 +346,23 @@ def test_telethon_derives_the_status_of_a_normal_group_and_fails_on_the_way():
     assert transport.requests == []
 
 
+def test_telethon_sends_the_status_alone_in_a_normal_group():
+    """Why a right flag is refused next to an explicit `--is-admin` too: the
+    request of a normal group carries the status only, whatever rights were
+    asked for."""
+    transport = _FakeTransport()
+    transport.answers = [_sent(), _sent()]
+    client = _offline_client(transport)
+
+    asyncio.run(client.edit_admin(
+        types.InputPeerChat(1), types.InputUser(2, 3), is_admin=False, pin_messages=True))
+    asyncio.run(client.edit_admin(
+        types.InputPeerChat(1), types.InputUser(2, 3), is_admin=True, pin_messages=False))
+
+    assert [(type(request).__name__, request.is_admin) for request in transport.requests] == [
+        ("EditChatAdminRequest", False), ("EditChatAdminRequest", True)]
+
+
 @pytest.mark.parametrize("extra", [(), ("--pin-messages", "true"), ("--change-info", "true")])
 def test_a_normal_group_without_an_explicit_is_admin_sends_nothing(
         monkeypatch, transport, capsys, extra):
@@ -373,6 +390,42 @@ def test_a_normal_group_takes_the_explicit_overall_status(monkeypatch, transport
     _serialized(transport)
 
 
+@pytest.mark.parametrize(
+    "flags, outcome",
+    [
+        (("--is-admin", "false", "--pin-messages", "true"), "removes the admin status"),
+        (("--is-admin", "true", "--pin-messages", "false"), "makes the user an admin with every right"),
+        (("--is-admin", "true", "--title", "Boss"), "makes the user an admin with every right"),
+        (("--kwargs-json", '{"is_admin": false, "invite_users": true}'), "removes the admin status"),
+    ],
+    ids=["false with a right", "true with a right withheld", "true with a title", "from JSON"],
+)
+def test_a_normal_group_sends_nothing_with_a_right_flag_next_to_an_explicit_is_admin(
+        monkeypatch, transport, capsys, flags, outcome):
+    """Telethon sends the status alone there: the flag would be dropped, and
+    the status alone is the opposite of what was asked for."""
+    transport.input_peers = GROUP
+
+    code, captured = _run(monkeypatch, capsys, *EDIT_ADMIN, *flags)
+
+    assert (code, transport.requests) == (2, [])
+    assert "Traceback" not in captured.err
+    assert "out of the request" in captured.err and outcome in captured.err
+    assert "Nothing was changed" in captured.err
+    assert ("--invite-users" if "kwargs" in flags[0] else flags[2]) in captured.err
+
+
+def test_a_right_flag_at_null_is_no_right_flag(monkeypatch, transport, capsys):
+    transport.input_peers = GROUP
+    transport.answers = [_sent()]
+
+    code, captured = _run(
+        monkeypatch, capsys, *EDIT_ADMIN, "--is-admin", "true", "--pin-messages", "null")
+
+    assert (code, captured.err) == (0, "")
+    assert [request.is_admin for request in transport.requests] == [True]
+
+
 RIGHTS = ("change_info", "post_messages", "edit_messages", "delete_messages", "ban_users",
           "invite_users", "pin_messages", "add_admins", "anonymous", "manage_call")
 
@@ -383,6 +436,9 @@ RIGHTS = ("change_info", "post_messages", "edit_messages", "delete_messages", "b
         ("--pin-messages true", ("pin_messages",)),
         # As telethon documents it: `is_admin` is the default for every right.
         ("--is-admin true", RIGHTS),
+        # A right next to `--is-admin` is kept as it is given.
+        ("--is-admin true --pin-messages false", tuple(name for name in RIGHTS if name != "pin_messages")),
+        ("--is-admin false --pin-messages true", ("pin_messages",)),
     ],
 )
 def test_a_supergroup_keeps_its_rights_per_permission(monkeypatch, transport, capsys, flag, granted):

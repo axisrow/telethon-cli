@@ -412,9 +412,13 @@ to the real method by the test suite.
   status, and Telethon derives it from the permission flags and fails on the
   way. Without an explicit `--is-admin` nothing is sent, and the message asks
   for one: `--is-admin true` makes the user an admin with every right,
-  `--is-admin false` removes the rights. The peer has to be resolved to tell a
-  group from a supergroup, so a client is made there, but no request leaves
-  it. A supergroup keeps its rights per permission.
+  `--is-admin false` removes the rights. A permission flag next to an explicit
+  `--is-admin` sends nothing either: Telethon leaves the flag out of the
+  request of a normal group and sends the status alone, which would do the
+  opposite of what was asked (`--is-admin false --pin-messages true` would
+  remove the admin status). The peer has to be resolved to tell a group from a
+  supergroup, so a client is made there, but no request leaves it. A
+  supergroup keeps its rights per permission.
 
   ```bash
   telethon-cli chats edit-admin --entity mygroup --user @user --pin-messages true
