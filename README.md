@@ -293,6 +293,10 @@ telethon-cli messages send-message --message hi
 #         missing a required argument: 'entity'
 ```
 
+The send guards read the same call: an album given to `uploads send-file` in
+`--args-json` (`["me", [file, file]]`) is refused with `--buttons` or `--ttl`
+like one given by `--file`.
+
 Dangerous features are gated behind project-wide developer mode. Enable it once
 from settings and explicitly confirm the warning before using `call`,
 `registry project`, or the `$ref` and `$call` payload helpers anywhere but
@@ -425,6 +429,12 @@ The second command answers with the exported link (abridged):
   another Telegram client; `--entity` with `--folder` is not affected. The
   check is made against the installed Telethon, so it goes away by itself
   with a build that has the request.
+- A `types.Message` that carries media, given as `messages send-message
+  --message` (it takes a `$call`), is resent through `send_file`: Telethon
+  1.46.0 leaves `--noforwards`, `--clear-draft` and the other flags of the
+  `--file` branch out of that request. The CLI refuses it with exit code `2`
+  before a client exists and names the flags, like the next bullet. A Message
+  without media goes to the text request and is not refused.
 - Telethon 1.46.0 accepts some `messages send-message` and `uploads send-file`
   flags but silently leaves them out of the request it sends: with `--file`,
   `send_message` forwards only part of its parameters to `send_file`, whose
@@ -440,12 +450,7 @@ The second command answers with the exported link (abridged):
   scheduled) option that was never requested. A flag at its default value is
   not refused, and the check is held to the real methods of the installed
   Telethon by the test suite, so a build that forwards the fields stops
-  refusing. The check reads the call the method receives, so an album given
-  to `uploads send-file` in `--args-json` (`["me", [file, file]]`) is refused
-  with `--buttons` or `--ttl` like one given by `--file`, and so is a
-  `types.Message` that carries media (`--message`, by `$call`): `send_message`
-  resends it through `send_file`, which would leave out `--noforwards`,
-  `--clear-draft` and the other flags of the `--file` branch.
+  refusing.
 
 ## Schema Drift (temporary)
 
