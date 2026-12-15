@@ -114,6 +114,86 @@ def test_parse_typed_value_refuses_what_the_annotation_does_not_allow(annotation
         parse_typed_value(text, annotation, "--x")
 
 
+# --- an explicit null means the parameter's default of None (issue #30) ------
+
+
+@pytest.mark.parametrize(
+    "annotation, text, default, expected",
+    [
+        # `--limit null` is None, not missing: telethon's own "no limit".
+        (float, "null", None, None),
+        # So is the bool parameter whose Python default is None (silent).
+        (bool, "null", None, None),
+        # 0 and a number stay numbers, distinct from the missing flag.
+        (float, "0", None, 0),
+        (float, "7", None, 7),
+        # A parameter that takes text keeps the word, default or not
+        # (issue #31: a file named null is a file).
+        (str, "null", None, "null"),
+    ],
+)
+def test_an_explicit_null_is_read_against_the_parameter_default(annotation, text, default, expected):
+    assert parse_typed_value(text, annotation, "--limit", default=default) == expected
+
+
+@pytest.mark.parametrize(
+    "annotation, text, default",
+    [
+        (float, "null", 0),
+        (bool, "null", False),
+        (float, "null", inspect.Parameter.empty),
+    ],
+)
+def test_an_explicit_null_is_refused_where_the_default_is_not_none(annotation, text, default):
+    with pytest.raises(CLIError):
+        parse_typed_value(text, annotation, "--x", default=default)
+
+
+# --- JSON-like text and numeric paths keep their reading (issue #31) ---------
+
+
+def test_scalar_types_reads_a_composite_string_annotation():
+    file_like = 'typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]'
+
+    assert scalar_types(file_like) == {str}
+    assert scalar_types('typing.Union[int, typing.Sequence[int]]') == {int}
+
+
+@pytest.mark.parametrize(
+    "annotation, text",
+    [
+        ("hints.MessageLike", '{"a":1}'),
+        ("hints.MessageLike", '{"a":"b","z":0}'),
+        ("hints.MessageLike", '[123]'),
+        (str, '{"a":1}'),
+        (str, '[1, 2]'),
+        ('typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]', '12345'),
+        ('typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]', 'null'),
+        ('typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]', 'true'),
+    ],
+)
+def test_json_like_text_stays_the_literal_text(annotation, text):
+    assert parse_typed_value(text, annotation, "--message") == text
+
+
+def test_a_sequence_the_annotation_admits_still_parses():
+    file_like = 'typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]'
+
+    assert parse_typed_value('["a.jpg", "b.jpg"]', file_like, "--file") == ["a.jpg", "b.jpg"]
+    # A numeric-looking path inside the list is the path, not a number.
+    assert parse_typed_value('["2026"]', file_like, "--file") == ["2026"]
+    assert parse_typed_value("[7]", "typing.Union[int, typing.Sequence[int]]", "--ids") == [7]
+
+
+def test_a_json_object_where_the_annotation_takes_no_object_is_refused():
+    with pytest.raises(CLIError):
+        parse_typed_value('{"a":1}', int, "--limit")
+
+
+def test_an_entity_like_object_keeps_the_json_or_text_reading():
+    assert parse_typed_value('{"peer": 1}', "hints.EntityLike", "--entity") == {"peer": 1}
+
+
 def test_json_objects_and_lists_still_go_through_the_payload_helpers(monkeypatch):
     monkeypatch.setattr(serialization, "ensure_developer_mode_enabled", lambda _feature_name: None)
     peer = {"$call": {"path": "telethon.tl.types.PeerUser", "args": [7]}}
@@ -141,6 +221,27 @@ def test_a_ref_or_call_under_telethon_tl_types_needs_no_developer_mode():
 
     assert filter_class is types.ChannelParticipantsAdmins
     assert type(peer) is types.PeerUser and peer.user_id == 7
+
+
+def test_a_builder_param_materializes_an_explicit_payload():
+    # `--buttons`/`--filter` keep their own object format, but an explicit
+    # $ref/$call payload materializes like on any other parameter (PR #60
+    # review): telethon.tl.types needs no developer mode.
+    markup = parse_typed_value(
+        '{"$call": {"path": "telethon.tl.types.ReplyInlineMarkup", "kwargs": {"rows": []}}}',
+        typing.Optional["hints.MarkupLike"], "--buttons")
+    filter_class = parse_typed_value(
+        '{"$ref": "telethon.tl.types.ChannelParticipantsAdmins"}',
+        'typing.Union[types.TypeMessagesFilter, typing.Type[types.TypeMessagesFilter]]', "--filter")
+
+    assert type(markup).__name__ == "ReplyInlineMarkup"
+    assert filter_class is types.ChannelParticipantsAdmins
+    # A list stays on the builder: its rows read $ref/$call themselves
+    # ($ref brings the class, as everywhere).
+    rows = parse_typed_value('[{"$ref": "telethon.tl.types.KeyboardButton"}]',
+                             typing.Optional["hints.MarkupLike"], "--buttons")
+
+    assert rows[0][0] is types.KeyboardButton
 
 
 def test_a_ref_or_call_anywhere_else_still_needs_developer_mode():

@@ -131,7 +131,8 @@ def _merge_flag_arguments(namespace, kwargs, command):
             kwargs[param.name] = raw
             continue
         kwargs[param.name] = parse_typed_value(
-            raw, param.annotation, "--{}".format(param.name.replace("_", "-")))
+            raw, param.annotation, "--{}".format(param.name.replace("_", "-")),
+            default=param.default)
 
 
 def _handle_public_command(namespace):

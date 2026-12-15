@@ -215,23 +215,41 @@ Every command has one flag per parameter of its Telethon method, and the value
 of a flag is read as the parameter's type says:
 
 - **Text stays text**, whatever it looks like: `--message 12345` sends the
-  text `12345`, and `--message null` the word `null`. To pass text with
-  escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
+  text `12345`, `--message null` the word `null`, and `--message '{"a":1}'`
+  that exact text, not an object. A file flag is read as text too, so
+  `uploads send-file --file 12345` is the path `12345`, not a number. To pass
+  text with escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
 - **Numbers are checked**: `--limit 10`, `--wait-time 0.5`. A value that is not
   a number is refused with exit code `2` (`--limit must be a number, not
   'abc'`), and an integer parameter takes an integer only.
 - **Booleans are `true` or `false`** (also `1` or `0`): `--link-preview false`.
   Anything else is refused.
-- **`null` is allowed only for a parameter Telethon marks optional**, where it
-  means "not set": `--parse-mode null`. For any other parameter it is text.
+- **`null` is allowed only for a parameter that takes no text and whose
+  Telethon default is `None`**, where it means "not set": `--parse-mode null`,
+  or `--limit null` on `get-messages` and `iter-messages`, which asks for the
+  whole history. For any other parameter `null` is text — a file named null is
+  a file.
+
+`messages get-messages` reads one message unless you ask for more — the same
+default as `client.get_messages(chat)` in Python, which the flag call no
+longer loses: `--entity me` without `--limit` means `--limit 1`, for the flags
+and for `--args-json`/`--kwargs-json` alike. A `--min-id` + `--max-id` pair
+keeps Telethon's range reading, `--ids` works as before, and `iter-messages`
+without `--limit` still pages through everything.
 
 A parameter whose type does not settle the reading keeps the older one: the
 value is JSON when it is valid JSON, otherwise the text itself. That is the
 case for entities, message references, filters, buttons and other objects, and
 for text next to a number (`EntityLike`: a number is an id, text is a name), so
-`--entity -1001234567890` is a number and `--entity @channel` a name. It is
-also the case where Telethon leaves an annotation unevaluated, and for the
-curated write commands, whose text parameters are always taken as written.
+`--entity -1001234567890` is a number and `--entity @channel` a name. A list
+still parses where the parameter takes one — `--file '["a.jpg", "b.jpg"]'`
+sends an album and `--caption '["one", "two"]'` names both captions — and its
+items are read like single values, so a path inside a list stays a path.
+Telethon's own composite annotations are read as declared, so a single
+`send-file --file` value is always text. It is also the older case where
+Telethon leaves an annotation unevaluated, and for the curated write commands,
+whose text parameters are always taken as written. A `$ref` or `$call` stays
+an explicit object in every reading.
 
 Some objects can be given without developer mode:
 
@@ -392,6 +410,22 @@ The second command answers with the exported link (abridged):
   another Telegram client; `--entity` with `--folder` is not affected. The
   check is made against the installed Telethon, so it goes away by itself
   with a build that has the request.
+- Telethon 1.46.0 accepts some `messages send-message` and `uploads send-file`
+  flags but silently leaves them out of the request it sends: with `--file`,
+  `send_message` forwards only part of its parameters to `send_file`, whose
+  album branch drops options such as `--buttons` and `--ttl` of the
+  single-file branch, whose request never receives `--noforwards`,
+  `--invert-media`, `--allow-paid-floodskip`, `--schedule-repeat-period`,
+  `--allow-paid-stars`, `--suggested-post`, `--quick-reply-shortcut` or
+  `--update-stickersets-order`; without a file the text branch drops
+  `--invert-media` and `--quick-reply-shortcut`; and `send_file` ignores every
+  `**kwargs` key, so a `--kwargs-json` extra changes nothing. The CLI refuses
+  such a command with exit code `2` before a client exists and names the
+  flags, instead of reporting success for a `--noforwards` (or a paid, or a
+  scheduled) option that was never requested. A flag at its default value is
+  not refused, and the check is held to the real methods of the installed
+  Telethon by the test suite, so a build that forwards the fields stops
+  refusing.
 
 ## Schema Drift (temporary)
 

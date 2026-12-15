@@ -114,6 +114,97 @@ def _refuse_upstream_gap(method, kwargs):
         )
 
 
+# What telethon 1.46.0 accepts in `send_message`/`send_file` but silently
+# leaves out of the request it builds: `send_message`'s file branch forwards a
+# subset to `send_file`, `send_file` puts no `**kwargs` key into the request
+# and its album branch drops the single-file options (telethon's
+# client/messages.py and client/uploads.py). tests/test_send_guards.py holds
+# every row to the real methods on a scripted sender, so a telethon that
+# starts forwarding a field turns its entry red. A flag set to a value other
+# than its default, whose parameter is listed for the branch, is refused
+# before a client exists: sending while silently dropping `--noforwards`
+# would promise protection that was never requested.
+_DROPPED_FLAGS = {
+    "send_message": {
+        "text": ("without a file", (
+            "invert_media", "quick_reply_shortcut",
+            # Only the file branch reads these; the text request ignores them.
+            "attributes", "thumb", "force_document", "supports_streaming",
+            "nosound_video",
+        )),
+        "file": ("with a file", (
+            "link_preview", "update_stickersets_order", "quick_reply_shortcut",
+            "noforwards", "invert_media", "allow_paid_floodskip",
+            "schedule_repeat_period", "allow_paid_stars", "suggested_post",
+        )),
+        "album": ("with an album (a list of files)", (
+            "link_preview", "update_stickersets_order", "quick_reply_shortcut",
+            "noforwards", "invert_media", "allow_paid_floodskip",
+            "schedule_repeat_period", "allow_paid_stars", "suggested_post",
+            "buttons", "attributes", "thumb", "nosound_video",
+        )),
+    },
+    "send_file": {
+        # A single file: every named parameter reaches SendMediaRequest. The
+        # `**kwargs` keys below are handled for every command.
+        "album": ("with an album (a list of files)", (
+            "mime_type", "file_size", "attributes", "thumb", "allow_cache",
+            "voice_note", "video_note", "buttons", "ttl", "nosound_video",
+        )),
+    },
+}
+
+
+def _send_branch(bound):
+    """The branch of ``send_message``/``send_file`` the bound ``file`` picks:
+    ``text`` (no file), ``file`` (one file), ``album`` (a list of files)."""
+    file = bound.arguments.get("file")
+    if file is None:
+        return "text"
+    return "album" if telethon.utils.is_list_like(file) else "file"
+
+
+def _refuse_dropped_flags(command, args, kwargs):
+    """Before a client exists: refuses a flag the installed telethon accepts
+    but silently leaves out of the request it sends (``_DROPPED_FLAGS``), and
+    a ``--kwargs-json`` key the method only swallows as ``**kwargs``."""
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return  # a binding error: _validate_call reports it itself
+
+    # telethon methods that take ``**kwargs`` (send_file) change nothing for a
+    # key the signature does not name.
+    unknown = sorted(key for key in kwargs if key not in signature.parameters)
+    if unknown:
+        raise CLIError(
+            "`{} {}` ignores keys its method does not name (telethon's **kwargs): "
+            "{}. Pass only parameters the method names.".format(
+                command.group, command.cli_name, ", ".join(unknown)))
+
+    branches = _DROPPED_FLAGS.get(command.name)
+    if branches is None:
+        return
+    branch = _send_branch(bound)
+    if branch not in branches:
+        return  # a branch where every named parameter reaches the request
+    label, names = branches[branch]
+    set_names = [
+        name for name in names
+        if name in bound.arguments and bound.arguments[name] != signature.parameters[name].default
+    ]
+    if set_names:
+        flags = ", ".join("--{}".format(name.replace("_", "-")) for name in set_names)
+        raise CLIError(
+            "`{} {}` {} would silently ignore the flags you set: {}. telethon {} "
+            "accepts them but builds no request field for them. Drop {}, or update "
+            "telethon to a build that forwards them.".format(
+                command.group, command.cli_name, label, flags, telethon.__version__, flags))
+
+
 async def _maybe_await(value):
     if inspect.isawaitable(value):
         value = await value
@@ -385,9 +476,17 @@ async def _invoke_request_with_client(namespace, request):
 def refuse_client(value, feature):
     """Refuses a TelegramClient: the class, a subclass, or an instance. Clients
     exist only through ``create_client``; one made anywhere else has no
-    Floodgate, so a method that connects by itself would send ungated."""
-    is_client = isinstance(value, TelegramClient) or (
-        inspect.isclass(value) and issubclass(value, TelegramClient))
+    Floodgate, so a method that connects by itself would send ungated.
+
+    The check reads telethon's own class, not the (test-rebindable) global
+    ``create_client`` uses: the refusal must hold however ``TelegramClient``
+    is patched."""
+    classes = {telethon.TelegramClient}
+    if inspect.isclass(TelegramClient):
+        classes.add(TelegramClient)
+    is_client = any(
+        (inspect.isclass(value) and issubclass(value, cls)) or isinstance(value, cls)
+        for cls in classes)
     if is_client:
         raise CLIError(
             "{} cannot create a TelegramClient: clients exist only through `create_client`, "
@@ -557,9 +656,37 @@ async def _run_public_command_async(namespace, command, args, kwargs):
         await client.disconnect()
 
 
+def _default_get_messages_limit(command, args, kwargs):
+    """``get_messages`` is ``iter_messages`` with one positional argument's
+    defaults: telethon substitutes ``limit=1``, or ``None`` for a
+    ``min_id``+``max_id`` range, but only when it receives exactly one
+    positional argument (client/messages.py). The dispatcher passes every
+    argument by name, so the substitution never fired and ``--entity`` without
+    ``--limit`` paged through the whole chat. The same safe default applies to
+    flags and JSON; ``--limit`` wins whenever it was given — 0, a number, or
+    an explicit ``null`` (= None: read everything) — and ``iter-messages``
+    keeps its own semantics."""
+    if command.name != "get_messages":
+        return
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return  # a binding error: _validate_call reports it itself
+    if "limit" in bound.arguments:
+        return
+    ranged = "min_id" in bound.arguments and "max_id" in bound.arguments
+    kwargs["limit"] = None if ranged else 1
+
+
 def run_public_command(namespace, command, args, kwargs):
-    # Before a client exists: a branch telethon cannot run must not connect.
+    # Before a client exists: a branch telethon cannot run must not connect,
+    # and a flag it would silently drop must not send.
     _refuse_upstream_gap(command.name, kwargs)
+    _refuse_dropped_flags(command, args, kwargs)
+    _default_get_messages_limit(command, args, kwargs)
     return _run(_run_public_command_async(namespace, command, args, kwargs))
 
 

@@ -1,8 +1,11 @@
 import argparse
+import datetime
 
 import pytest
+from telethon.tl import types
+from telethon.tl.functions.messages import GetHistoryRequest
 
-from telethon_cli import runtime
+from telethon_cli import app, runtime
 from telethon_cli.errors import CLIError
 
 
@@ -425,3 +428,132 @@ def test_create_client_passes_client_tuning_and_write_options_win(monkeypatch, t
     )
 
     assert captured["kwargs"] == {"timeout": 2.5, "auto_reconnect": False}
+
+
+# --- `get-messages` reads one message by default (issue #30) ------------------
+
+DATE = datetime.datetime(2026, 1, 1)
+
+
+def _message(message_id):
+    return types.Message(
+        id=message_id,
+        peer_id=types.PeerUser(user_id=1),
+        date=DATE,
+        message="hello",
+    )
+
+
+def _page(*messages):
+    # A slice: a plain Messages answer would end the paging by itself.
+    return types.messages.MessagesSlice(
+        count=100, messages=list(messages), chats=[], users=[], topics=[])
+
+
+def _run_messages(monkeypatch, transport, capsys, *arguments):
+    monkeypatch.setattr(runtime, "attach_rpc_gate", lambda *args, **kwargs: None)
+    code = app.main([
+        "messages", *arguments,
+        "--session", "qa", "--api-id", "100", "--api-hash", "hash", "--output", "json",
+    ])
+    return code, capsys.readouterr()
+
+
+def test_get_messages_entity_without_limit_reads_one_message(monkeypatch, transport, capsys):
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    last_page = _page()
+    transport.answers = [_page(_message(5000)), last_page]
+
+    code, captured = _run_messages(
+        monkeypatch, transport, capsys, "get-messages", "--entity", "me")
+
+    assert (code, captured.err) == (0, "")
+    # One page of one message: the rest of the history was never asked for.
+    (request,) = transport.requests
+    assert isinstance(request, GetHistoryRequest)
+    assert request.limit == 1
+    assert transport.answers == [last_page]
+
+
+def test_get_messages_positional_argument_reads_one_message_too(monkeypatch, transport, capsys):
+    """Flags and JSON take the same default. Telethon substitutes 1 when it
+    receives a single positional argument, so `--args-json` must not become
+    the odd one out."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_page(_message(5000)), _page()]
+
+    code, captured = _run_messages(
+        monkeypatch, transport, capsys, "get-messages", "--args-json", '["me"]')
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert isinstance(request, GetHistoryRequest)
+    assert request.limit == 1
+
+
+def test_get_messages_explicit_null_limit_still_reads_everything(monkeypatch, transport, capsys):
+    """`--limit null` is None, not missing: an explicit request for the whole
+    history, and telethon pages it."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_page(_message(5000)), _page()]
+
+    code, captured = _run_messages(
+        monkeypatch, transport, capsys, "get-messages", "--entity", "me", "--limit", "null")
+
+    assert (code, captured.err) == (0, "")
+    assert len(transport.requests) == 2
+    assert transport.requests[0].limit == 100
+
+
+def test_get_messages_a_number_limit_reads_that_many(monkeypatch, transport, capsys):
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_page(_message(3))]
+
+    code, captured = _run_messages(
+        monkeypatch, transport, capsys, "get-messages", "--entity", "me", "--limit", "5")
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert request.limit == 5
+
+
+def test_get_messages_zero_limit_sends_only_the_total_probe(monkeypatch, transport, capsys):
+    """0 is a number, not a missing limit: telethon sends one probe for the
+    total and stops."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_page(_message(3))]
+
+    code, captured = _run_messages(
+        monkeypatch, transport, capsys, "get-messages", "--entity", "me", "--limit", "0")
+
+    assert (code, captured.err) == (0, "")
+    assert len(transport.requests) == 1
+
+
+def test_get_messages_min_id_max_id_range_keeps_the_range_default(monkeypatch, transport, capsys):
+    """A min_id+max_id pair keeps telethon's own default: limit None, the
+    whole range — the first page asks for 100, not for 1."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_page(_message(7))]
+
+    code, captured = _run_messages(
+        monkeypatch, transport, capsys,
+        "get-messages", "--entity", "me", "--min-id", "5", "--max-id", "10")
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert isinstance(request, GetHistoryRequest)
+    assert request.limit == 100
+
+
+def test_iter_messages_keeps_its_own_default(monkeypatch, transport, capsys):
+    """`iter-messages` without --limit still pages: that is its documented
+    semantics, and only `get-messages` gets the safe default."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_page(_message(5000)), _page()]
+
+    code, captured = _run_messages(
+        monkeypatch, transport, capsys, "iter-messages", "--entity", "me")
+
+    assert (code, captured.err) == (0, "")
+    assert transport.requests[0].limit == 100
