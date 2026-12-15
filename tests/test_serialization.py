@@ -122,14 +122,14 @@ def test_parse_typed_value_refuses_what_the_annotation_does_not_allow(annotation
     [
         # `--limit null` is None, not missing: telethon's own "no limit".
         (float, "null", None, None),
-        # So are the bool and text parameters whose Python default is None.
+        # So is the bool parameter whose Python default is None (silent).
         (bool, "null", None, None),
-        (str, "null", None, None),
         # 0 and a number stay numbers, distinct from the missing flag.
         (float, "0", None, 0),
         (float, "7", None, 7),
-        # Where the default is not None, the word stays the text it is.
-        (str, "null", "", "null"),
+        # A parameter that takes text keeps the word, default or not
+        # (issue #31: a file named null is a file).
+        (str, "null", None, "null"),
     ],
 )
 def test_an_explicit_null_is_read_against_the_parameter_default(annotation, text, default, expected):
@@ -147,6 +147,51 @@ def test_an_explicit_null_is_read_against_the_parameter_default(annotation, text
 def test_an_explicit_null_is_refused_where_the_default_is_not_none(annotation, text, default):
     with pytest.raises(CLIError):
         parse_typed_value(text, annotation, "--x", default=default)
+
+
+# --- JSON-like text and numeric paths keep their reading (issue #31) ---------
+
+
+def test_scalar_types_reads_a_composite_string_annotation():
+    file_like = 'typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]'
+
+    assert scalar_types(file_like) == {str}
+    assert scalar_types('typing.Union[int, typing.Sequence[int]]') == {int}
+
+
+@pytest.mark.parametrize(
+    "annotation, text",
+    [
+        ("hints.MessageLike", '{"a":1}'),
+        ("hints.MessageLike", '{"a":"b","z":0}'),
+        ("hints.MessageLike", '[123]'),
+        (str, '{"a":1}'),
+        (str, '[1, 2]'),
+        ('typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]', '12345'),
+        ('typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]', 'null'),
+        ('typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]', 'true'),
+    ],
+)
+def test_json_like_text_stays_the_literal_text(annotation, text):
+    assert parse_typed_value(text, annotation, "--message") == text
+
+
+def test_a_sequence_the_annotation_admits_still_parses():
+    file_like = 'typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]'
+
+    assert parse_typed_value('["a.jpg", "b.jpg"]', file_like, "--file") == ["a.jpg", "b.jpg"]
+    # A numeric-looking path inside the list is the path, not a number.
+    assert parse_typed_value('["2026"]', file_like, "--file") == ["2026"]
+    assert parse_typed_value("[7]", "typing.Union[int, typing.Sequence[int]]", "--ids") == [7]
+
+
+def test_a_json_object_where_the_annotation_takes_no_object_is_refused():
+    with pytest.raises(CLIError):
+        parse_typed_value('{"a":1}', int, "--limit")
+
+
+def test_an_entity_like_object_keeps_the_json_or_text_reading():
+    assert parse_typed_value('{"peer": 1}', "hints.EntityLike", "--entity") == {"peer": 1}
 
 
 def test_json_objects_and_lists_still_go_through_the_payload_helpers(monkeypatch):

@@ -1,5 +1,6 @@
 import collections.abc
 import dataclasses
+import functools
 import inspect
 import json
 from pathlib import Path
@@ -123,13 +124,33 @@ _PLAIN_TYPES = (str, int, float, bool)
 _TYPE_WORDS = {str: "text", int: "an integer", float: "a number", bool: "true or false"}
 
 
+@functools.lru_cache(maxsize=None)
+def _read_annotation(text):
+    """Telethon's own composite annotation strings, read once (issue #31:
+    ``typing.Union[hints.FileLike, typing.Sequence[hints.FileLike]]`` used to
+    stay a string, and the flag kept the JSON-or-text reading, so a number
+    became a file). Only telethon's own names appear in such a string
+    (``typing``, ``hints``, ``types``); one that does not resolve keeps the
+    JSON-or-text reading."""
+    if telethon_hints is None:  # pragma: no cover - covered once bootstrap runs
+        return text
+    try:
+        return eval(text, {"typing": typing, "hints": telethon_hints,
+                           "types": telethon_types})
+    except Exception:
+        return text
+
+
 def _resolve(annotation):
     """telethon annotates with names it never evaluates (``hints.MessageLike``):
-    those stand for what ``telethon.hints`` defines."""
+    those stand for what ``telethon.hints`` defines. A composite written as one
+    string is read against telethon's own namespaces."""
     if isinstance(annotation, typing.ForwardRef):
         annotation = getattr(annotation, "__forward_arg__", None)
-    if isinstance(annotation, str) and annotation.startswith("hints.") and telethon_hints is not None:
-        return getattr(telethon_hints, annotation[len("hints."):], annotation)
+    if isinstance(annotation, str):
+        if annotation.startswith("hints.") and telethon_hints is not None:
+            return getattr(telethon_hints, annotation[len("hints."):], annotation)
+        return _read_annotation(annotation)
     return annotation
 
 
@@ -275,18 +296,64 @@ def flag_hint(parameter, annotation):
     return "a number" if float in allowed else "an integer"
 
 
+def _carries_payload(value):
+    """Whether a decoded JSON container names a ``$ref``/``$call`` payload:
+    those stay explicit objects whatever the parameter takes."""
+    if isinstance(value, dict):
+        return set(value) in ({"$ref"}, {"$call"})
+    if isinstance(value, list):
+        return any(_carries_payload(item) for item in value)
+    return False
+
+
+_SEQUENCE_ORIGINS = (
+    list, collections.abc.Sequence, collections.abc.MutableSequence,
+    collections.abc.Iterable,
+)
+
+
+def _sequence_annotation(annotation):
+    """The typing node a JSON list should be read against, or ``None`` when
+    the annotation admits no sequence (a list of files or captions, not a
+    message text)."""
+    if annotation is inspect.Parameter.empty:
+        return None
+    pending = [annotation]
+    while pending:
+        item = _resolve(pending.pop())
+        origin = typing.get_origin(item)
+        if origin in (typing.Callable, collections.abc.Callable):
+            continue
+        if origin in _SEQUENCE_ORIGINS:
+            return item
+        pending.extend(typing.get_args(item))
+    return None
+
+
+def _parse_sequence(items, annotation, flag):
+    """A JSON list the annotation admits: each item is read by the sequence's
+    own annotation, so a numeric-looking path stays a path (issue #31)."""
+    args = typing.get_args(_sequence_annotation(annotation))
+    element = typing.Union[args] if args else inspect.Parameter.empty
+    return [parse_typed_value(json.dumps(item), element, flag) for item in items]
+
+
 def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
     """Reads a flag's text as the parameter's annotation says.
 
     A JSON object, and a parameter whose annotation names no plain type (an
     entity, a message id), keep the JSON-or-text reading of ``parse_cli_value``.
-    For a plain type the value is of that type or the text itself, never of
-    another JSON type: ``--message 12345`` is the text "12345", where it used
-    to be the number. A parameter of ``OBJECT_BUILDERS`` gets its object built
-    from the flag; one of ``NOT_FROM_A_FLAG`` is refused as text. ``default``
-    is the parameter's Python default: an explicit ``null`` is refused unless
-    it is ``None``, where ``--limit null`` asks for telethon's own default of
-    "no limit" (issue #30).
+    A text parameter keeps JSON-like text as the literal text: ``--message
+    '{"a":1}'`` sends that text, and a list only parses where the annotation
+    admits a sequence (files, captions, ids). A ``$ref``/``$call`` payload
+    stays an explicit object in every reading. For a plain type the value is
+    of that type or the text itself, never of another JSON type: ``--message
+    12345`` is the text "12345", where it used to be the number, and a
+    numeric-looking file stays a path. A parameter of ``OBJECT_BUILDERS`` gets
+    its object built from the flag; one of ``NOT_FROM_A_FLAG`` is refused as
+    text. ``default`` is the parameter's Python default: an explicit ``null``
+    is refused unless it is ``None``, where ``--limit null`` asks for
+    telethon's own default of "no limit" (issue #30).
     """
     parameter = flag[len("--"):].replace("-", "_")
     builder = OBJECT_BUILDERS.get(parameter, (None, None))[1]
@@ -295,11 +362,20 @@ def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
         decoded = json.loads(value)
     except ValueError:
         decoded = _NOT_JSON
-    if isinstance(decoded, dict) or (isinstance(decoded, list) and builder is None):
-        # An object ($ref, $call), or a list the annotation admits.
-        return parse_cli_value(value)
     if builder is not None:
         return builder(value, flag)
+    if isinstance(decoded, (dict, list)):
+        if _carries_payload(decoded) or allowed is None:
+            # An explicit $ref/$call payload, or the JSON-or-text reading of
+            # an annotation that does not settle the type ($ref, $call,
+            # entity objects).
+            return parse_cli_value(value)
+        if isinstance(decoded, list) and _sequence_annotation(annotation) is not None:
+            return _parse_sequence(decoded, annotation, flag)
+        if str in allowed:
+            # JSON-like text is the literal text, not an object to send.
+            return value
+        raise CLIError("{} must be {}, not {!r}".format(flag, _describe_types(allowed), value))
     if allowed is None:
         if parameter in NOT_FROM_A_FLAG:
             raise CLIError(
@@ -308,8 +384,10 @@ def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
         return parse_cli_value(value)
     if decoded is not _NOT_JSON and type(decoded) in allowed:
         return decoded
-    if decoded is None and default is None:
-        # The parameter's Python default is None: `--flag null` asks for it.
+    if decoded is None and default is None and str not in allowed:
+        # The parameter's Python default is None, and it takes no text:
+        # `--limit null` asks for it. A parameter that takes text keeps the
+        # word (a file named null is a file, issue #31).
         return None
     if bool in allowed:
         lowered = value.lower()

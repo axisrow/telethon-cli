@@ -3,8 +3,11 @@
 Through the real parser, on a client that writes down what telethon would be
 asked for. Without network.
 """
+import datetime
+
 import pytest
 from telethon.tl import types
+from telethon.tl.functions.messages import SearchRequest, SendMessageRequest
 
 from telethon_cli import app, runtime
 
@@ -128,3 +131,91 @@ def test_help_says_what_each_flag_carries(capsys):
     assert "--link-preview LINK_PREVIEW" in help_text and "true or false" in help_text
     assert "--message MESSAGE" in help_text and "text" in help_text
     assert "--buttons BUTTONS" in help_text and "JSON rows of buttons" in help_text
+
+
+# --- JSON-like text reaches the request as text (issue #31) -------------------
+
+_DATE = datetime.datetime(2026, 1, 1)
+CLIENT_FLAGS = ("--session", "qa", "--api-id", "100", "--api-hash", "hash")
+
+
+def _sent():
+    return types.Updates(updates=[], users=[], chats=[], date=_DATE, seq=0)
+
+
+def _run_on_transport(monkeypatch, capsys, *arguments):
+    monkeypatch.setattr(runtime, "attach_rpc_gate", lambda *args, **kwargs: None)
+    code = app.main([*arguments, *CLIENT_FLAGS, "--output", "json"])
+    return code, capsys.readouterr()
+
+
+def test_a_json_object_message_is_sent_as_text(monkeypatch, transport, capsys, project_root):
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_sent()]
+
+    code, captured = _run_on_transport(
+        monkeypatch, capsys,
+        "messages", "send-message", "--entity", "me", "--message", '{"a":"b","z":0}')
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert isinstance(request, SendMessageRequest)
+    assert request.message == '{"a":"b","z":0}'
+    assert request.entities == []
+
+
+def test_a_json_list_message_is_sent_as_text(monkeypatch, transport, capsys, project_root):
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_sent()]
+
+    code, captured = _run_on_transport(
+        monkeypatch, capsys,
+        "messages", "send-message", "--entity", "me", "--message", "[123]")
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert isinstance(request, SendMessageRequest)
+    assert request.message == "[123]"
+
+
+def test_a_json_like_search_stays_text(monkeypatch, transport, capsys, project_root):
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [
+        types.messages.MessagesSlice(count=1, messages=[], chats=[], users=[], topics=[])]
+
+    code, captured = _run_on_transport(
+        monkeypatch, capsys,
+        "messages", "iter-messages", "--entity", "me", "--search", '{"a":1}', "--limit", "1")
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert isinstance(request, SearchRequest)
+    assert request.q == '{"a":1}'
+
+
+def test_a_numeric_path_reaches_telethon_as_a_path(monkeypatch, transport, capsys, project_root):
+    """`uploads send-file --file 12345` gives telethon the string path, so its
+    own refusal is the file-shaped one and nothing is sent."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_sent()]
+
+    with pytest.raises(ValueError, match="Failed to convert 12345"):
+        _run_on_transport(
+            monkeypatch, capsys,
+            "uploads", "send-file", "--entity", "me", "--file", "12345")
+
+    assert transport.requests == []
+
+
+def test_a_null_file_is_a_path_not_the_text_branch(monkeypatch, transport, capsys, project_root):
+    """`--file null` used to send a plain text message; now it is the path
+    "null" and telethon refuses it as a file before anything is sent."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_sent()]
+
+    with pytest.raises(ValueError, match="Failed to convert null"):
+        _run_on_transport(
+            monkeypatch, capsys,
+            "messages", "send-message", "--entity", "me", "--message", "hi", "--file", "null")
+
+    assert transport.requests == []

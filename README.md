@@ -215,17 +215,20 @@ Every command has one flag per parameter of its Telethon method, and the value
 of a flag is read as the parameter's type says:
 
 - **Text stays text**, whatever it looks like: `--message 12345` sends the
-  text `12345`, and `--message null` the word `null`. To pass text with
-  escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
+  text `12345`, `--message null` the word `null`, and `--message '{"a":1}'`
+  that exact text, not an object. A file flag is read as text too, so
+  `uploads send-file --file 12345` is the path `12345`, not a number. To pass
+  text with escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
 - **Numbers are checked**: `--limit 10`, `--wait-time 0.5`. A value that is not
   a number is refused with exit code `2` (`--limit must be a number, not
   'abc'`), and an integer parameter takes an integer only.
 - **Booleans are `true` or `false`** (also `1` or `0`): `--link-preview false`.
   Anything else is refused.
-- **`null` is allowed only for a parameter whose Telethon default is `None`**,
-  where it means "not set": `--parse-mode null`, or `--limit null` on
-  `get-messages` and `iter-messages`, which asks for the whole history. For
-  any other parameter `null` is text.
+- **`null` is allowed only for a parameter that takes no text and whose
+  Telethon default is `None`**, where it means "not set": `--parse-mode null`,
+  or `--limit null` on `get-messages` and `iter-messages`, which asks for the
+  whole history. For any other parameter `null` is text — a file named null is
+  a file.
 
 `messages get-messages` reads one message unless you ask for more — the same
 default as `client.get_messages(chat)` in Python, which the flag call no
@@ -238,9 +241,15 @@ A parameter whose type does not settle the reading keeps the older one: the
 value is JSON when it is valid JSON, otherwise the text itself. That is the
 case for entities, message references, filters, buttons and other objects, and
 for text next to a number (`EntityLike`: a number is an id, text is a name), so
-`--entity -1001234567890` is a number and `--entity @channel` a name. It is
-also the case where Telethon leaves an annotation unevaluated, and for the
-curated write commands, whose text parameters are always taken as written.
+`--entity -1001234567890` is a number and `--entity @channel` a name. A list
+still parses where the parameter takes one — `--file '["a.jpg", "b.jpg"]'`
+sends an album and `--caption '["one", "two"]'` names both captions — and its
+items are read like single values, so a path inside a list stays a path.
+Telethon's own composite annotations are read as declared, so a single
+`send-file --file` value is always text. It is also the older case where
+Telethon leaves an annotation unevaluated, and for the curated write commands,
+whose text parameters are always taken as written. A `$ref` or `$call` stays
+an explicit object in every reading.
 
 Some objects can be given without developer mode:
 
