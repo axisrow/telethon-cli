@@ -177,6 +177,27 @@ telethon-cli settings show --output json
 telethon-cli config show --output json
 ```
 
+## Coverage contract
+
+The command tree mirrors the public `TelegramClient` API one to one: every
+public method of every Telethon mixin is exactly one command, and every
+parameter is exactly one flag. The commands are found by reflection over the
+MRO of `telethon.TelethonClient`, so a method or mixin added by a Telethon
+upgrade becomes a command as soon as the package is upgraded — no mixin or
+method is listed by hand. The only commands without a Telethon method are the
+curated chat writes (`chats add-member`, `chats export-invite`), which the
+contract test declares by name.
+
+`tests/test_coverage_contract.py` holds the CLI to that. It computes the
+Telethon surface on its own and fails on a method without a command, a
+parameter without a flag, or a flag collision that was not declared. After
+upgrading Telethon, run the suite: a new command is red until it has an entry
+in the live-test matrix (`src/telethon_cli/command_matrix.py`).
+
+A daily job (`.github/workflows/coverage.yml`) runs the same test against the
+newest Telethon on PyPI and reports drift in an issue, so a release is noticed
+without anyone upgrading by hand. It can also be started from the Actions tab.
+
 ## Forums
 
 Two write commands prepare a private forum for tests without a desktop client.
