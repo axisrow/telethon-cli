@@ -5,8 +5,10 @@ from pathlib import Path
 import sys
 from urllib.parse import unquote, urlsplit
 
+import telethon
 from telethon import TelegramClient
 from telethon.errors import RPCError
+from telethon.tl import functions
 from telethon.tl.functions.messages import AddChatUserRequest, ExportChatInviteRequest
 
 from .config import ENV_SESSION, load_client_config, resolve_client_config
@@ -411,7 +413,24 @@ async def _write_async(namespace, operation, send):
     return result
 
 
+def _refuse_upstream_gap(method, kwargs):
+    """Refuses a method branch that needs a request the installed telethon
+    lacks, before any client exists. The check reads the installed build, so
+    it retires itself with a telethon that ships the request."""
+    if method != "edit_folder" or kwargs.get("unpack") is None:
+        return
+    if not hasattr(functions.folders, "DeleteFolderRequest"):
+        raise CLIError(
+            "`dialogs edit-folder --unpack` cannot run with the installed telethon {}: "
+            "`edit_folder` sends folders.DeleteFolderRequest, which this build lacks. "
+            "Unpack the folder from another Telegram client; `--entity` with "
+            "`--folder` is not affected.".format(telethon.__version__)
+        )
+
+
 async def _run_public_command_async(namespace, command, args, kwargs):
+    # Before a client exists: a branch telethon cannot run must not connect.
+    _refuse_upstream_gap(command.name, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
     else:
