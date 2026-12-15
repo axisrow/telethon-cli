@@ -182,7 +182,7 @@ telethon-cli config show --output json
 The command tree mirrors the public `TelegramClient` API one to one: every
 public method of every Telethon mixin is exactly one command, and every
 parameter is exactly one flag. The commands are found by reflection over the
-MRO of `telethon.TelethonClient`, so a method or mixin added by a Telethon
+MRO of `telethon.TelegramClient`, so a method or mixin added by a Telethon
 upgrade becomes a command as soon as the package is upgraded — no mixin or
 method is listed by hand. The only commands without a Telethon method are the
 curated chat writes (`chats add-member`, `chats export-invite`), which the
