@@ -644,6 +644,13 @@ async def _run_public_command_async(namespace, command, args, kwargs):
     # Before anything is made: a value of a type the method does not take is
     # refused, for flags and for `--args-json`/`--kwargs-json` alike.
     _refuse_mistyped_arguments(command, args, kwargs)
+    static = inspect.getattr_static(telethon.TelegramClient, command.name, None)
+    if isinstance(static, staticmethod):
+        # A static method needs no client (issue #36): `buttons
+        # build-reply-markup` runs without credentials, a session or a
+        # connection.
+        _validate_call(static.__func__, args, kwargs, command.dotted_path)
+        return static.__func__(*args, **kwargs)
     proxy_url, args, kwargs = _read_set_proxy(command, args, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
