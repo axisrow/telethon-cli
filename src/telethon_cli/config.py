@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import math
 import os
 from pathlib import Path
 import shlex
@@ -18,12 +19,30 @@ LEGACY_ENV_API_HASH = "TELETHON_API_HASH"
 LEGACY_ENV_SESSION = "TELETHON_SESSION"
 LEGACY_ENV_PASSWORD = "TELETHON_PASSWORD"
 LEGACY_ENV_PROXY = "TELETHON_PROXY"
+# Settings of the client itself, beyond the credentials. Each is a flag
+# (`--device-model`), a `TG_*` variable (`TG_DEVICE_MODEL`) and a key of the
+# user config (`device_model`); `kind` reads the text every source gives.
+CLIENT_TUNING = (
+    ("device_model", str, "Device model Telegram sees"),
+    ("system_version", str, "Operating system version Telegram sees"),
+    ("app_version", str, "Application version Telegram sees"),
+    ("lang_code", str, "Language code of the client, e.g. en"),
+    ("system_lang_code", str, "Language code of the operating system, e.g. en"),
+    ("timeout", float, "Seconds to wait for the answer to a request"),
+    ("request_retries", int, "Retries of a request Telegram answered with an error (write commands ignore it)"),
+    ("connection_retries", int, "Connection attempts before giving up"),
+    ("retry_delay", float, "Seconds between two connection attempts"),
+    ("auto_reconnect", bool, "Reconnect by itself when the connection drops: true or false (write commands ignore it)"),
+    ("flood_sleep_threshold", int, "Seconds of FLOOD_WAIT telethon sleeps through by itself (write commands ignore it)"),
+)
+TUNING_ENV_KEYS = {key: "TG_{}".format(key.upper()) for key, _kind, _help in CLIENT_TUNING}
 ENV_KEY_ALIASES = {
     ENV_API_ID: (ENV_API_ID, LEGACY_ENV_API_ID),
     ENV_API_HASH: (ENV_API_HASH, LEGACY_ENV_API_HASH),
     ENV_SESSION: (ENV_SESSION, LEGACY_ENV_SESSION),
     ENV_PASSWORD: (ENV_PASSWORD, LEGACY_ENV_PASSWORD),
     ENV_PROXY: (ENV_PROXY, LEGACY_ENV_PROXY),
+    **{env: (env,) for env in TUNING_ENV_KEYS.values()},
 }
 SUPPORTED_ENV_KEYS = tuple(
     key
@@ -40,6 +59,7 @@ USER_CONFIG_ENV_KEYS = {
     "session": ENV_SESSION,
     "password": ENV_PASSWORD,
     "proxy": ENV_PROXY,
+    **TUNING_ENV_KEYS,
 }
 # Values masked as "***" by `config show`
 SECRET_USER_CONFIG_KEYS = frozenset({"api_hash", "password"})
@@ -52,6 +72,8 @@ class ClientConfig:
     session: str
     password: str = None
     proxy: str = None
+    # The settings of CLIENT_TUNING that were given anywhere, read as their kind.
+    tuning: dict = field(default_factory=dict)
 
 
 def validate_proxy_spec(raw_value, source=ENV_PROXY):
@@ -75,6 +97,30 @@ def validate_proxy_spec(raw_value, source=ENV_PROXY):
     return raw_value
 
 
+_TUNING_WORDS = {str: "text", int: "an integer", float: "a number", bool: "true or false"}
+
+
+def _read_tuning_value(key, kind, value, source):
+    """Reads the text of a CLIENT_TUNING setting as its ``kind``. The error
+    names the flag and where the value came from, like the proxy errors do."""
+    problem = "--{} must be {} ({}, got {!r})".format(
+        key.replace("_", "-"), _TUNING_WORDS[kind], source, value)
+    if kind is bool:
+        lowered = value.lower()
+        if lowered in ("true", "1"):
+            return True
+        if lowered in ("false", "0"):
+            return False
+        raise CLIError(problem)
+    try:
+        read = kind(value)
+    except ValueError:
+        raise CLIError(problem) from None
+    if kind is float and not math.isfinite(read):
+        raise CLIError(problem)
+    return read
+
+
 _CLIENT_ARGUMENTS = (
     ("--api-id", {"dest": "api_id", "type": int, "help": "Telegram API ID"}),
     ("--api-hash", {"dest": "api_hash", "help": "Telegram API hash"}),
@@ -82,12 +128,37 @@ _CLIENT_ARGUMENTS = (
     ("--2fa-password", {"dest": "password", "help": "Telegram 2FA password"}),
     ("--proxy", {"dest": "proxy", "help": "Proxy URL, e.g. socks5://user:pass@host:1080 (socks5/socks4/http)"}),
     ("--env-file", {"dest": "env_file", "help": "Path to a dotenv file with Telethon credentials"}),
+) + tuple(
+    ("--{}".format(key.replace("_", "-")), {"dest": key, "help": help})
+    for key, _kind, help in CLIENT_TUNING
 )
 _CLIENT_FLAG_SOURCES = tuple(
     (options["dest"], flag)
     for flag, options in _CLIENT_ARGUMENTS
     if flag != "--env-file"
 )
+# Every parameter of the client's constructor: how the CLI sets it, or why it
+# does not. tests/test_coverage_contract.py holds the table to the signature.
+CONSTRUCTOR_PARAM_STATUS = {
+    "session": "flag --session / TG_SESSION",
+    "api_id": "flag --api-id / TG_API_ID",
+    "api_hash": "flag --api-hash / TG_API_HASH",
+    "proxy": "flag --proxy / TG_PROXY",
+    **{
+        key: "flag --{} / {}".format(key.replace("_", "-"), env)
+        for key, env in TUNING_ENV_KEYS.items()
+    },
+    "connection": "excluded: the transport is the CLI's own, not a user setting",
+    "use_ipv6": "excluded: not needed so far; add a TG_USE_IPV6 key when a network requires it",
+    "local_addr": "excluded: not needed so far; add a TG_LOCAL_ADDR key when a network requires it",
+    "sequential_updates": "excluded: one-shot commands do not consume updates",
+    "receive_updates": "excluded: one-shot commands do not consume updates",
+    "catch_up": "excluded: one-shot commands do not consume updates",
+    "raise_last_call_error": "excluded: changes the exception telethon raises, not what the CLI reports",
+    "entity_cache_limit": "excluded: the cache of a process that runs one command",
+    "loop": "excluded: process-level, the CLI owns the event loop",
+    "base_logger": "excluded: process-level logging, the CLI owns the output",
+}
 
 
 def add_client_arguments(parser, skip_flags=()):
@@ -334,10 +405,20 @@ def load_client_config(namespace, environ=None):
     except (TypeError, ValueError) as exc:
         raise CLIError("{} must be an integer".format(ENV_API_ID)) from exc
 
+    # A setting that was not given anywhere is left out: telethon's own default applies.
+    tuning = {}
+    for key, kind, _help in CLIENT_TUNING:
+        entry = resolved.get(TUNING_ENV_KEYS[key])
+        if entry is None or entry[0] in (None, ""):
+            continue
+        value, source = entry
+        tuning[key] = _read_tuning_value(key, kind, value, source)
+
     return ClientConfig(
         api_id=api_id,
         api_hash=api_hash,
         session=entry_value(ENV_SESSION),
         password=entry_value(ENV_PASSWORD),
         proxy=entry_value(ENV_PROXY),
+        tuning=tuning,
     )

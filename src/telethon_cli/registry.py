@@ -6,22 +6,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from telethon import TelegramClient
+
 from .chats import add_member, export_invite
 
-PUBLIC_GROUP_SPECS = (
-    ("auth", "telethon.client.auth", "AuthMethods"),
-    ("base", "telethon.client.telegrambaseclient", "TelegramBaseClient"),
-    ("messages", "telethon.client.messages", "MessageMethods"),
-    ("uploads", "telethon.client.uploads", "UploadMethods"),
-    ("downloads", "telethon.client.downloads", "DownloadMethods"),
-    ("dialogs", "telethon.client.dialogs", "DialogMethods"),
-    ("users", "telethon.client.users", "UserMethods"),
-    ("chats", "telethon.client.chats", "ChatMethods"),
-    ("updates", "telethon.client.updates", "UpdateMethods"),
-    ("bots", "telethon.client.bots", "BotMethods"),
-    ("buttons", "telethon.client.buttons", "ButtonMethods"),
-    ("account", "telethon.client.account", "AccountMethods"),
-)
+
+# A group is named after the telethon.client module of its mixin, except where
+# that name would not say what the group is.
+GROUP_RENAMES = {"telegrambaseclient": "base"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +41,15 @@ CURATED_WRITES = (
     ("chats", export_invite),
 )
 
+# Every public property of the client: how the CLI exposes it, or why it does
+# not. tests/test_coverage_contract.py holds the table to the classes.
+PROPERTY_STATUS = {
+    "flood_sleep_threshold": "flag --flood-sleep-threshold / TG_FLOOD_SLEEP_THRESHOLD",
+    "parse_mode": "excluded: the send commands take --parse-mode per call; no other command formats text",
+    "loop": "excluded: process-level, the CLI owns the event loop",
+    "disconnected": "excluded: resolves when the connection drops; nothing outlives a command",
+}
+
 
 @dataclass(frozen=True)
 class CallableRecord:
@@ -60,6 +61,18 @@ class CallableRecord:
 def _summary(obj):
     doc = inspect.getdoc(obj) or ""
     return doc.splitlines()[0] if doc else ""
+
+
+def client_mixins(client_cls=None):
+    """The mixins of ``client_cls``: every class of its MRO that telethon
+    defines under ``telethon.client``, most derived first like the MRO."""
+    client_cls = TelegramClient if client_cls is None else client_cls
+    return [cls for cls in inspect.getmro(client_cls) if cls.__module__.startswith("telethon.client.")]
+
+
+def _group(cls):
+    module_name = cls.__module__.rsplit(".", 1)[-1]
+    return GROUP_RENAMES.get(module_name, module_name)
 
 
 def _command(group, name, dotted_path, member, write=False):
@@ -77,23 +90,32 @@ def _command(group, name, dotted_path, member, write=False):
 
 @lru_cache(maxsize=1)
 def discover_public_commands():
-    commands = []
-    for group, module_name, class_name in PUBLIC_GROUP_SPECS:
-        module = importlib.import_module(module_name)
-        cls = getattr(module, class_name)
-        for name, member in cls.__dict__.items():
-            if name.startswith("_"):
-                continue
-            if isinstance(member, property):
-                continue
-            if not callable(member):
-                continue
+    """One command per public method of the client, found by reflection, and
+    the curated writes.
 
-            commands.append(_command(group, name, "{}.{}.{}".format(module_name, class_name, name), member))
+    The mixins come from the MRO of ``TelegramClient``, not from a list, so a
+    method or mixin that a telethon upgrade adds becomes a command without a
+    change here; ``tests/test_coverage_contract.py`` holds the CLI to that.
+    Where several classes define the same name, the one first in the MRO owns
+    it: that is the one ``getattr(client, name)`` reaches.
+    """
+    owners = {}
+    for cls in client_mixins():
+        for name, member in cls.__dict__.items():
+            if name.startswith("_") or isinstance(member, property) or not callable(member):
+                continue
+            owners.setdefault(name, (cls, member))
+
+    commands = [
+        _command(_group(cls), name, "{}.{}.{}".format(cls.__module__, cls.__name__, name), member)
+        for name, (cls, member) in owners.items()
+    ]
     commands.extend(
         _command(group, member.__name__, "{}.{}".format(member.__module__, member.__name__), member, write=True)
         for group, member in CURATED_WRITES
     )
+    # Groups alphabetically; inside a group, definition order, then the curated writes.
+    commands.sort(key=lambda command: command.group)
     return tuple(commands)
 
 

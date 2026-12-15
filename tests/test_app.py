@@ -128,3 +128,13 @@ def test_config_show_reports_flag_and_env_file_sources(monkeypatch, project_root
 
     assert payload["session"] == {"value": "flag-session", "source": "--session"}
     assert payload["api_id"] == {"value": "100", "source": "TG_API_ID in {}".format(env_file)}
+
+
+def test_config_show_lists_client_tuning_with_its_source(monkeypatch, project_root):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project_root / "xdg"))
+    monkeypatch.setenv("TG_TIMEOUT", "5")
+
+    payload = app._handle_config_show(_config_show_namespace())
+
+    assert payload["timeout"] == {"value": "5", "source": "TG_TIMEOUT in environment"}
+    assert payload["auto_reconnect"] == {"value": None, "source": None}

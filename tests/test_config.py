@@ -622,3 +622,124 @@ def test_invalid_proxy_from_user_config_raises(monkeypatch, tmp_path):
         load_client_config(_namespace(), environ=_user_config_environ(tmp_path))
 
     assert str(config_path) in str(excinfo.value)
+
+
+# --- client tuning -----------------------------------------------------------
+
+
+TUNING_TEXT = {
+    "device_model": "PC 64bit",
+    "system_version": "macOS 15.2",
+    "app_version": "telethon-cli 0.1.2",
+    "lang_code": "ru",
+    "system_lang_code": "en",
+    "timeout": "2.5",
+    "request_retries": "2",
+    "connection_retries": "3",
+    "retry_delay": "0.5",
+    "auto_reconnect": "false",
+    "flood_sleep_threshold": "30",
+}
+TUNING_VALUES = {
+    "device_model": "PC 64bit",
+    "system_version": "macOS 15.2",
+    "app_version": "telethon-cli 0.1.2",
+    "lang_code": "ru",
+    "system_lang_code": "en",
+    "timeout": 2.5,
+    "request_retries": 2,
+    "connection_retries": 3,
+    "retry_delay": 0.5,
+    "auto_reconnect": False,
+    "flood_sleep_threshold": 30,
+}
+
+
+def _tuning_environ(key, text):
+    return {ENV_API_ID: "100", ENV_API_HASH: "hash", "TG_{}".format(key.upper()): text}
+
+
+def test_client_tuning_is_empty_when_nothing_is_given(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(_namespace(), environ={ENV_API_ID: "100", ENV_API_HASH: "hash"})
+
+    assert config.tuning == {}
+
+
+@pytest.mark.parametrize("key", list(TUNING_TEXT))
+def test_load_client_config_reads_client_tuning_from_environment(monkeypatch, tmp_path, key):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(_namespace(), environ=_tuning_environ(key, TUNING_TEXT[key]))
+
+    assert config.tuning == {key: TUNING_VALUES[key]}
+
+
+def test_client_tuning_flag_overrides_environment(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    config = load_client_config(
+        _namespace(timeout="7"), environ=_tuning_environ("timeout", "2.5"))
+
+    assert config.tuning == {"timeout": 7.0}
+
+
+def test_client_tuning_reads_dotenv_and_user_config(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _write_dotenv(tmp_path / ".env", ["TG_TIMEOUT=3"])
+    _write_user_config(tmp_path, {"api_id": 100, "api_hash": "hash", "app_version": "1.0"})
+
+    config = load_client_config(_namespace(), environ=_user_config_environ(tmp_path))
+
+    assert config.tuning == {"timeout": 3.0, "app_version": "1.0"}
+
+
+def test_conflicting_environment_and_user_config_raise_for_client_tuning(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config_path = _write_user_config(tmp_path, {"api_id": 100, "api_hash": "hash", "timeout": "3"})
+
+    with pytest.raises(CLIError, match="TG_TIMEOUT") as excinfo:
+        load_client_config(
+            _namespace(), environ=_user_config_environ(tmp_path, TG_TIMEOUT="2"))
+
+    assert str(config_path) in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "key, text, expected",
+    [
+        ("timeout", "abc", "--timeout must be a number"),
+        ("timeout", "inf", "--timeout must be a number"),
+        ("retry_delay", "abc", "--retry-delay must be a number"),
+        ("request_retries", "1.5", "--request-retries must be an integer"),
+        ("connection_retries", "many", "--connection-retries must be an integer"),
+        ("flood_sleep_threshold", "30s", "--flood-sleep-threshold must be an integer"),
+        ("auto_reconnect", "maybe", "--auto-reconnect must be true or false"),
+    ],
+)
+def test_invalid_client_tuning_raises(monkeypatch, tmp_path, key, text, expected):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match=expected):
+        load_client_config(_namespace(), environ=_tuning_environ(key, text))
+
+
+def test_invalid_client_tuning_names_the_flag_and_its_source(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CLIError, match=r"--timeout must be a number \(--timeout, got 'abc'\)"):
+        load_client_config(
+            _namespace(timeout="abc"), environ={ENV_API_ID: "100", ENV_API_HASH: "hash"})
+
+    with pytest.raises(CLIError, match=r"--timeout must be a number \(TG_TIMEOUT in environment, got 'abc'\)"):
+        load_client_config(_namespace(), environ=_tuning_environ("timeout", "abc"))
+
+
+def test_client_tuning_flag_is_accepted_by_every_client_parser(monkeypatch):
+    monkeypatch.setattr(app, "discover_public_commands", lambda: ())
+
+    namespace = app.build_parser().parse_args(
+        ["login", "--timeout", "5", "--auto-reconnect", "false", "--app-version", "1.0"])
+
+    assert (namespace.timeout, namespace.auto_reconnect, namespace.app_version) == ("5", "false", "1.0")
