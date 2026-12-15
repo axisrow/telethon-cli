@@ -205,7 +205,8 @@ def _build_buttons(text, flag):
                     "arguments, not {!r}".format(flag, ", ".join(_BUTTON_TYPES), item))
             try:
                 built.append(getattr(Button, kind)(**options))
-            except TypeError as exc:
+            except (AttributeError, TypeError, ValueError) as exc:
+                # The arguments are the user's: whatever telethon rejects them with.
                 raise CLIError("{}: the {!r} button takes other arguments ({})".format(
                     flag, kind, exc)) from None
         buttons.append(built)
