@@ -95,7 +95,7 @@ config.
 | App version | `--app-version` | `TG_APP_VERSION` | text |
 | Language code | `--lang-code` | `TG_LANG_CODE` | text, e.g. `en` |
 | System language code | `--system-lang-code` | `TG_SYSTEM_LANG_CODE` | text, e.g. `en` |
-| Connect timeout | `--timeout` | `TG_TIMEOUT` | seconds, 0 or more |
+| Connect timeout | `--timeout` | `TG_TIMEOUT` | seconds, more than 0 |
 | Request retries | `--request-retries` | `TG_REQUEST_RETRIES` | integer, 0 or more |
 | Connection retries | `--connection-retries` | `TG_CONNECTION_RETRIES` | integer, 0 or more |
 | Retry delay | `--retry-delay` | `TG_RETRY_DELAY` | seconds, 0 or more |
@@ -119,10 +119,13 @@ method, and the connection timeout comes from `TG_TIMEOUT`.
 
 ### What Telethon takes and the CLI does not
 
-- **Endless retries and fractions.** Telethon reads `None` or a negative
-  `request_retries` or `connection_retries` as endless retries, and takes a
-  fraction of a second for `flood_sleep_threshold`. The CLI takes `0` or more,
-  and whole seconds for the threshold: a command has to end.
+- **Endless retries, fractions and a timeout of `0`.** Telethon reads `None`
+  or a negative `request_retries` or `connection_retries` as endless retries,
+  and takes a fraction of a second for `flood_sleep_threshold`. The CLI takes
+  `0` or more, and whole seconds for the threshold: a command has to end.
+  `--timeout` takes more than `0`: telethon hands it to `asyncio.wait_for`,
+  which ends a connection awaited for `0` seconds before it starts, so `0`
+  would never connect.
 - **`use_ipv6` and `local_addr`** are not flags: the CLI connects over IPv4
   from any local address.
 - **`receive_updates`, `catch_up` and `sequential_updates`** are not flags: no
@@ -387,27 +390,35 @@ it is in `json`.
 The `iter-*` commands are read to their end before anything is printed, and
 `--output full` gives their `total` as it does for `get-messages`.
 
-### `--output jsonl`: an iterator's items as they arrive
+### `--output jsonl`: one JSON document per line
 
 Telethon's `iter-*` methods are lazy: a program handles each item as it comes
 and stops whenever it wants to. With `--output json` the CLI cannot: it reads
 the iterator to its end and prints one array, and a large history is held in
-memory whole. `--output jsonl` prints one JSON document per line, each item of
-an iterator on its own line as soon as it has arrived:
+memory whole. `--output jsonl` prints one JSON document per line, and this is
+what gets a line of its own:
+
+- **An iterator** (the `iter-*` commands): each item, as soon as it has
+  arrived, while the client is still connected. The client stays connected
+  until the last item; memory holds one chunk of the iterator at most.
+- **A list that is no iterator** (the pages of the `get-*` commands,
+  `registry public`): each item too, but all of it at once, after the result
+  is complete and the client is closed. An empty list prints nothing. There
+  the format changes the lines, not when they arrive.
+- **Anything else**: one document, on one line.
 
 ```bash
 telethon-cli messages iter-messages --entity me --limit null --output jsonl | head -n 100
 ```
 
-- The client stays connected until the last item; memory holds one chunk of
-  the iterator at most.
-- A reader that goes away, as `head` does after its lines, stops the read at
-  once: the client is closed and the command exits with `141`, which says the
-  output was cut short.
+- A reader that goes away, as `head` does after its lines, is answered the
+  same way in every format. For an iterator the read stops at once and the
+  client is closed; for a result printed at once, larger than the pipe, the
+  printing stops. The command exits with `141`, which says the output was cut
+  short.
 - A failure after some lines were printed is an error as usual: the lines
   stay, and the exit code is not `0`.
 - `total` and the other attachments of `--output full` are not printed.
-- Anything that is no iterator is one document on one line.
 - A file reaches disk as its data arrives through `downloads download-file`
   and `download-media`, with `--file` a path; `downloads iter-download`
   yields chunks, which belong in a program.
@@ -628,17 +639,20 @@ answer what one run can answer.
   is a size in bytes, although Telethon's signature calls it a `bool`.)
 - `account end-takeout` runs where there is something to finish: the takeout
   session the session file holds, left by a program that ended before its
-  `with` block did. It sends `account.finishTakeoutSession` once and answers
-  `true`, or `false` when Telegram did not finish it. With no takeout session
-  the command `has no takeout session to finish`: exit code `2`, nothing sent.
-  With Telethon 1.46.0 `--success false` is refused the same way, because
-  telethon sends Telegram `success=true` for it, the opposite of what was
-  asked.
-- `chats action` runs `--action cancel` and nothing else: one
-  `messages.setTyping` with the cancel action. Any other action is a context
-  manager that repeats the request while a program works; it is refused with
-  exit code `2`, for never entered it would report an action that was never
-  shown.
+  `with` block did. It sends `account.finishTakeoutSession` and answers
+  `true`, or `false` when Telegram did not finish it. Its retries are
+  telethon's own, as for every reflected command and for `call
+  --client-invoke`: after an error the request is tried again, up to
+  `--request-retries` times more, and it is not sent exactly once as a write
+  command's is. With no takeout session the command `has no takeout session
+  to finish`: exit code `2`, nothing sent. With Telethon 1.46.0 `--success
+  false` is refused the same way, because telethon sends Telegram
+  `success=true` for it, the opposite of what was asked.
+- `chats action` runs `--action cancel` and nothing else: it sends
+  `messages.setTyping` with the cancel action, with telethon's own retries as
+  for any reflected command. Any other action is a context manager that
+  repeats the request while a program works; it is refused with exit code
+  `2`, for never entered it would report an action that was never shown.
 
 Every command connects, runs and disconnects, so each `updates` command gets a
 client of its own. That is what becomes of its seven methods:

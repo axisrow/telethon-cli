@@ -3,12 +3,14 @@ the README say of each setting what it is and what the CLI does not take, and
 the CLI does what they say. Without network.
 """
 import argparse
+import asyncio
 import inspect
 from pathlib import Path
 
 import pytest
 from telethon import TelegramClient
 from telethon.client.telegrambaseclient import TelegramBaseClient
+from telethon.network.connection.tcpfull import ConnectionTcpFull
 from telethon.sessions import MemorySession
 
 from telethon_cli import app
@@ -16,7 +18,8 @@ from telethon_cli.config import CLIENT_TUNING, CONSTRUCTOR_PARAM_STATUS, TUNING_
 from telethon_cli.errors import CLIError
 
 README = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-NUMBERS = ("timeout", "request_retries", "connection_retries", "retry_delay", "flood_sleep_threshold")
+# The number settings that take `0`; `timeout` is the one that takes more than that.
+NUMBERS = ("request_retries", "connection_retries", "retry_delay", "flood_sleep_threshold")
 EXCLUDED = [key for key, status in CONSTRUCTOR_PARAM_STATUS.items() if status.startswith("excluded: ")]
 
 
@@ -48,10 +51,51 @@ def test_timeout_is_described_as_the_connection_timeout():
 
     assert table == (
         "Seconds to wait for the connection to be established, "
-        "not for the answer to a request: 0 or more")
+        "not for the answer to a request: more than 0")
     assert _client_flag("--timeout").help == table
     assert "timeout in seconds to be used when connecting" in document
     assert "**not** the timeout to be used when ``await``'ing for invoked requests" in document
+
+
+def test_the_reason_timeout_takes_more_than_0_is_telethons_wait_for():
+    """Telethon hands `timeout` to `asyncio.wait_for`, and a connection awaited
+    for `0` seconds is cancelled before it starts: `0` would never connect,
+    so it is not a working value the help may offer. A telethon that stops
+    doing so turns this red, and the refusal can go."""
+    connecting = inspect.getsource(ConnectionTcpFull._connect)
+
+    assert "asyncio.wait_for(" in connecting and "timeout=timeout" in connecting
+
+    async def never():
+        pytest.fail("a connection awaited for 0 seconds must not start")
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(asyncio.wait_for(never(), timeout=0))
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+@pytest.mark.parametrize("source", ["flag", "environment"])
+def test_timeout_takes_more_than_0_and_is_refused_with_its_source(
+        tmp_path, monkeypatch, value, source):
+    monkeypatch.chdir(tmp_path)
+    if source == "flag":
+        namespace, environ = _namespace(timeout=value), {}
+        named = "--timeout"
+    else:
+        namespace, environ = _namespace(), {TUNING_ENV_KEYS["timeout"]: value}
+        named = "{} in environment".format(TUNING_ENV_KEYS["timeout"])
+
+    with pytest.raises(CLIError) as excinfo:
+        load_client_config(namespace, environ={"TG_API_ID": "100", "TG_API_HASH": "hash", **environ})
+
+    assert str(excinfo.value) == "--timeout must be more than 0 ({}, got {!r})".format(named, value)
+
+
+def test_a_fraction_of_a_second_is_a_timeout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = load_client_config(_namespace(timeout="0.5"))
+
+    assert config.tuning == {"timeout": 0.5}
 
 
 @pytest.mark.parametrize("key", NUMBERS)
@@ -80,14 +124,13 @@ def test_a_negative_number_setting_is_refused_with_its_source(tmp_path, monkeypa
     assert str(excinfo.value) == "{} must be 0 or more ({}, got '-1')".format(flag, named)
 
 
-def test_zero_stays_what_it_is_for_every_number_setting(tmp_path, monkeypatch):
+def test_zero_stays_what_it_is_for_every_setting_that_takes_it(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    config = load_client_config(_namespace(timeout="0", request_retries="0", connection_retries="0",
+    config = load_client_config(_namespace(request_retries="0", connection_retries="0",
                                             retry_delay="0", flood_sleep_threshold="0"))
 
     assert config.tuning == {
-        "timeout": 0.0, "request_retries": 0, "connection_retries": 0, "retry_delay": 0.0,
-        "flood_sleep_threshold": 0,
+        "request_retries": 0, "connection_retries": 0, "retry_delay": 0.0, "flood_sleep_threshold": 0,
     }
 
 
@@ -113,10 +156,12 @@ def test_every_setting_is_a_parameter_of_the_client_constructor(key):
     assert key in inspect.signature(TelegramBaseClient.__init__).parameters
 
 
-def test_readme_calls_timeout_the_connection_timeout_and_config_show_a_reading_of_settings():
+def test_readme_calls_timeout_the_connection_timeout_and_says_what_it_takes():
     section = " ".join(_settings_section().split())  # the page as it reads, not as it is wrapped
 
-    assert "| Connect timeout | `--timeout` | `TG_TIMEOUT` | seconds, 0 or more |" in section
+    assert "| Connect timeout | `--timeout` | `TG_TIMEOUT` | seconds, more than 0 |" in section
+    assert ("`--timeout` takes more than `0`: telethon hands it to `asyncio.wait_for`, which ends a "
+            "connection awaited for `0` seconds before it starts") in section
     assert "not of a request: no setting limits how long a command waits" in section
     assert "not a reading of the properties of a client" in section
 

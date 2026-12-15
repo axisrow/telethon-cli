@@ -235,7 +235,7 @@ def test_end_takeout_answers_false_when_the_session_was_not_finished(
 @pytest.mark.parametrize("action", [
     "cancel", "CANCEL", '{"$call": {"path": "telethon.tl.types.SendMessageCancelAction"}}',
 ], ids=["word", "any-case", "object"])
-def test_action_cancel_is_the_one_action_that_runs_and_sends_one_request(
+def test_action_cancel_is_the_one_action_that_runs_and_sends_the_cancel_request(
         transport, capsys, action):
     transport.input_peers = {"peer": types.InputPeerSelf()}
     transport.answers = [True]
@@ -283,6 +283,10 @@ def test_list_event_handlers_is_empty_in_every_run(transport, capsys):
     assert json.loads(captured.out) == []
     assert transport.requests == []  # the fresh client has nothing to list
     assert transport.disconnected is True
+
+    # In `jsonl` an empty list is no line at all: nothing is printed.
+    assert app.main(["updates", "list-event-handlers", *CLIENT_FLAGS, "--output", "jsonl"]) == 0
+    assert capsys.readouterr().out == ""
 
 
 class _HandlersClient:
@@ -481,7 +485,7 @@ def _section(title):
 
 
 def test_readme_tells_the_boundary_each_command_enforces():
-    one_run = _section("## Commands that cannot outlive one run")
+    one_run = " ".join(_section("## Commands that cannot outlive one run").split())  # as it reads
 
     # Each refused command, with why.
     for _group, command, _flags, _reason in REFUSED:
@@ -494,6 +498,17 @@ def test_readme_tells_the_boundary_each_command_enforces():
                  "`account end-takeout`", "has no takeout session to finish"):
         assert name in one_run, name
     assert "exit code `2`" in one_run
+
+
+def test_readme_promises_no_single_dispatch_for_a_reflected_command():
+    """`end-takeout` and `action cancel` go through telethon's own retries, as
+    every reflected command does; only the write commands send exactly once."""
+    one_run = " ".join(_section("## Commands that cannot outlive one run").split())
+
+    assert "finishTakeoutSession` once" not in one_run
+    assert ("Its retries are telethon's own, as for every reflected command and for `call "
+            "--client-invoke`") in one_run
+    assert "with the cancel action, with telethon's own retries" in one_run
 
 
 def test_readme_tells_the_boundary_of_client_invoke():

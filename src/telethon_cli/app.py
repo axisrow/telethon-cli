@@ -48,18 +48,21 @@ from .settings import (
 
 MISSING = object()
 
-# What the reader of a streamed output went away with: the shell's status of a
+# What the reader of an output that went away with: the shell's status of a
 # process that wrote into a closed pipe.
 BROKEN_PIPE = 128 + 13
 
 
-def _abandon_stdout():
-    """The pipe on stdout is gone: point it at /dev/null, so that the
-    interpreter's last flush at exit does not fail on it a second time."""
+def _reader_gone():
+    """The reader of the output went away and the pipe on stdout is closed.
+    Point it at /dev/null, so that the interpreter's last flush at exit does
+    not fail on it a second time, and answer with the status of an output
+    that was cut short."""
     try:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     except (OSError, ValueError):
         pass
+    return BROKEN_PIPE
 
 
 def _add_output_argument(parser):
@@ -71,8 +74,8 @@ def _add_output_argument(parser):
             "Output format. text and json print the result as one JSON document, a page of "
             "results as a JSON array; full is json with what Telethon carries outside the list "
             "or its dictionary (a page's total, the next offset, a dialog's and a participant's "
-            "fields); jsonl prints one JSON document per line, the items of an iterator as they "
-            "arrive"
+            "fields); jsonl prints one JSON document per line: each item of a list or of an "
+            "iterator, the iterator's as they arrive"
         ),
     )
 
@@ -532,8 +535,7 @@ def main(argv=None):
     except BrokenPipeError:
         # The reader of a streamed output went away: the read stopped at once
         # and the client is closed; the output is cut short, which is no success.
-        _abandon_stdout()
-        return BROKEN_PIPE
+        return _reader_gone()
     except UncertainOutcomeError as exc:
         print(str(exc), file=sys.stderr)
         return 3
@@ -547,6 +549,11 @@ def main(argv=None):
     if result is STREAMED:
         return 0  # an iterator printed its items as they arrived
     output = render_output(result, getattr(namespace, "output", "text"))
-    if output:
-        print(output)
+    try:
+        if output:
+            print(output)
+    except BrokenPipeError:
+        # The same reader, gone while a result printed at once was still
+        # going: a page of lines larger than the pipe.
+        return _reader_gone()
     return 0

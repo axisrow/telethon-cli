@@ -491,6 +491,24 @@ def test_jsonl_prints_each_item_of_a_list_on_its_own_line():
     assert [json.loads(line) for line in lines] == [{"a": 1}, {"b": "x\ny"}]
     assert serialization.render_output({"one": 1}, "jsonl") == '{"one": 1}'
     assert serialization.render_output(None, "jsonl") == "null"
+    # A list that is no iterator gets a line per item too; an empty one none.
+    assert serialization.render_output([], "jsonl") == ""
+    assert serialization.render_output((1, 2), "jsonl") == "1\n2"
+
+
+def test_jsonl_of_a_page_prints_each_item_on_its_own_line(transport, capsys):
+    """`get-messages` answers a list, no iterator: a line per message, all of
+    them printed once the page is read and the client closed."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_old_page()]
+
+    code = app.main([
+        "messages", "get-messages", "--entity", "me", "--limit", "3", *CLIENT_FLAGS, "--output", "jsonl"])
+    captured = capsys.readouterr()
+
+    assert (code, captured.err) == (0, "")
+    assert captured.out.count("\n") == 2  # two lines; `total` is not one of them
+    assert [json.loads(line)["id"] for line in captured.out.splitlines()] == [3, 2]
 
 
 def _output_action(group, command):
@@ -511,16 +529,40 @@ def test_help_names_the_output_formats_and_what_each_prints():
     assert _output_action("users", "get-me").choices == output.choices
 
 
-# --- the reader of a streamed output, end to end in a fresh process ----------
+# --- a reader that goes away: end to end in a fresh process ------------------
 
 
-def test_a_reader_that_stops_reading_stops_the_cli_with_a_closed_client(tmp_path):
-    """`telethon-cli … --output jsonl | head -n 1`, in a fresh process: the
-    first line is out while the iterator is still going, the read stops when
-    the reader is gone, the client is closed, and the status says so."""
+# What the two ways into `--output jsonl` print, on a fake client: an iterator
+# handed over as it goes, and a page far larger than a pipe's buffer, printed
+# by one `print` after the handler returned.
+WAYS_INTO_JSONL = [
+    (
+        "iter-messages",
+        "    def iter_messages(self, entity, **kwargs):\n"
+        "        async def items():\n"
+        "            for index in range(1, 1000001):\n"
+        "                yield {'index': index}\n"
+        "        return items()\n",
+    ),
+    (
+        "get-messages",
+        "    async def get_messages(self, entity, **kwargs):\n"
+        "        return [{'index': index, 'text': 'x' * 100} for index in range(1, 3001)]\n",
+    ),
+]
+
+
+@pytest.mark.parametrize("command, method", WAYS_INTO_JSONL, ids=["iterator", "page"])
+def test_a_reader_that_goes_away_gets_a_closed_client_and_141(tmp_path, command, method):
+    """`telethon-cli messages <command> --output jsonl | head -n 1`, in a fresh
+    process. The first line is out while the result is still being produced;
+    when the reader is gone, the read stops at once for an iterator and the
+    printing stops for a page larger than the pipe. Either way the client is
+    closed, nothing is reported as an error, and the status says the output
+    was cut short."""
     marker = tmp_path / "client-closed"
     source_root = Path(runtime.__file__).resolve().parents[1]
-    script = tmp_path / "stream.py"
+    script = tmp_path / "run.py"
     script.write_text(
         "import sys\n"
         "sys.path.insert(0, {!r})\n"
@@ -536,16 +578,12 @@ def test_a_reader_that_stops_reading_stops_the_cli_with_a_closed_client(tmp_path
         "    async def disconnect(self):\n"
         "        with open(MARKER, 'w') as handle:\n"
         "            handle.write('disconnected')\n"
-        "    def iter_messages(self, entity, **kwargs):\n"
-        "        async def items():\n"
-        "            for index in range(1, 1000001):\n"
-        "                yield {{'index': index}}\n"
-        "        return items()\n"
+        "{method}"
         "runtime.TelegramClient = Client\n"
         "runtime.attach_rpc_gate = lambda *args, **kwargs: None\n"
-        "sys.exit(app.main(['messages', 'iter-messages', '--entity', 'me',\n"
+        "sys.exit(app.main(['messages', {command!r}, '--entity', 'me',\n"
         "                   '--api-id', '100', '--api-hash', 'hash', '--output', 'jsonl']))\n"
-        .format(str(source_root)),
+        .format(str(source_root), method=method, command=command),
         encoding="utf-8",
     )
 
@@ -562,16 +600,30 @@ def test_a_reader_that_stops_reading_stops_the_cli_with_a_closed_client(tmp_path
         process.stdout.close()  # the reader is gone
         _, stderr = process.communicate(timeout=60)
     finally:
-        if process.poll() is None:  # pragma: no cover - only if the read did not stop
+        if process.poll() is None:  # pragma: no cover - only if the output did not stop
             process.kill()
 
-    assert json.loads(first) == {"index": 1}
+    assert json.loads(first)["index"] == 1
     assert (process.returncode, stderr) == (app.BROKEN_PIPE, "")
     assert marker.read_text(encoding="utf-8") == "disconnected"
 
 
+def test_a_reader_that_goes_away_at_the_print_of_a_page_is_no_traceback(monkeypatch):
+    """`registry public --output jsonl | head -n 1`: the lines are printed by
+    one `print` after the handler returned, outside its `try`. The reader gone
+    there is answered like one gone during a stream."""
+    monkeypatch.setattr(app, "_reader_gone", lambda: app.BROKEN_PIPE)
+
+    def gone(*_args, **_options):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(app, "print", gone, raising=False)
+
+    assert app.main(["registry", "public", "--output", "jsonl"]) == app.BROKEN_PIPE
+
+
 def test_the_broken_pipe_is_not_reported_again_at_exit(monkeypatch, capfd):
-    """Without `_abandon_stdout` the interpreter's last flush would fail on the
+    """Without the /dev/null the interpreter's last flush would fail on the
     dead pipe a second time and print an `Exception ignored` line."""
     read_end, write_end = os.pipe()
     monkeypatch.setattr(sys, "stdout", os.fdopen(write_end, "w"))
@@ -579,7 +631,29 @@ def test_the_broken_pipe_is_not_reported_again_at_exit(monkeypatch, capfd):
     with pytest.raises(BrokenPipeError):
         print("a line", flush=True)
 
-    app._abandon_stdout()
+    assert app._reader_gone() == app.BROKEN_PIPE
 
     print("another line", flush=True)  # the pipe is gone; this goes to /dev/null
     assert capfd.readouterr().err == ""
+
+
+def _readme_section(title):
+    text = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    start = text.index(title)
+    end = text.find("\n## ", start + len(title))
+    return " ".join(text[start:end if end != -1 else len(text)].split())  # as it reads
+
+
+def test_readme_says_what_jsonl_prints_and_when():
+    section = _readme_section("### `--output jsonl`")
+
+    # An iterator: a line per item, as each arrives.
+    assert "An iterator** (the `iter-*` commands): each item, as soon as it has arrived" in section
+    # A list that is no iterator: a line per item too, all of it once the result is complete.
+    assert ("A list that is no iterator** (the pages of the `get-*` commands, `registry public`): "
+            "each item too, but all of it at once") in section
+    assert "An empty list prints nothing" in section
+    # Only what is no list is one document on one line.
+    assert "Anything else**: one document, on one line" in section
+    # A reader gone is answered the same way for a result printed at once.
+    assert "same way in every format" in section and "the printing stops" in section

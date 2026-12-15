@@ -28,7 +28,7 @@ CLIENT_TUNING = (
     ("app_version", str, "Application version Telegram sees"),
     ("lang_code", str, "Language code of the client, e.g. en"),
     ("system_lang_code", str, "Language code of the operating system, e.g. en"),
-    ("timeout", float, "Seconds to wait for the connection to be established, not for the answer to a request: 0 or more"),
+    ("timeout", float, "Seconds to wait for the connection to be established, not for the answer to a request: more than 0"),
     ("request_retries", int, "Retries of a request Telegram answered with an error: 0 or more (write commands ignore it)"),
     ("connection_retries", int, "Connection attempts before giving up: 0 or more"),
     ("retry_delay", float, "Seconds between two connection attempts: 0 or more"),
@@ -118,12 +118,16 @@ def _read_tuning_value(key, kind, value, source):
         raise CLIError(problem) from None
     if kind is float and not math.isfinite(read):
         raise CLIError(problem)
-    if kind is not str and read < 0:
+    if kind is not str:
         # A number setting of the client is a count or a duration. Telethon
         # reads a negative count of retries as endless retries, which a
-        # command that has to end does not offer (issue #53).
-        raise CLIError("--{} must be 0 or more ({}, got {!r})".format(
-            key.replace("_", "-"), source, value))
+        # command that has to end does not offer; and it hands `timeout` to
+        # `asyncio.wait_for`, which ends a connection awaited for 0 seconds
+        # before it starts, so 0 would never connect (issue #53).
+        if read < 0 or (key == "timeout" and read == 0):
+            raise CLIError("--{} must be {} ({}, got {!r})".format(
+                key.replace("_", "-"), "more than 0" if key == "timeout" else "0 or more",
+                source, value))
     return read
 
 
