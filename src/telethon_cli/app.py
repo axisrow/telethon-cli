@@ -340,6 +340,10 @@ def build_parser():
     project_parser.set_defaults(handler=_handle_registry_project)
 
     login_parser = subparsers.add_parser("login", help="Create or refresh a Telegram session")
+    login_parser.add_argument(
+        "--bot-token",
+        help="Sign in as a bot with its token, instead of a phone number and a code",
+    )
     add_client_arguments(login_parser)
     _add_output_argument(login_parser)
     login_parser.set_defaults(handler=_handle_auth_login)

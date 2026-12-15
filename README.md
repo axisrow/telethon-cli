@@ -110,6 +110,19 @@ project automatically. You can create it explicitly:
 telethon-cli login
 ```
 
+To sign in as a bot, give its token instead of a phone number:
+
+```bash
+telethon-cli login --bot-token 123456:ABC-DEF...
+```
+
+The `auth` commands sign in by themselves, as the Telethon methods do: they run
+on a client that is connected but not logged in yet. So `auth start`,
+`auth sign-in --phone … --code …` and `auth send-code-request --phone …` work
+on a fresh session, and `auth sign-in --bot-token …` signs one in as a bot.
+`auth qr-login` prints a login link on stderr and waits until it is opened; if
+the link expires first, the command exits with `2`.
+
 Typical first-run flow:
 
 ```bash
