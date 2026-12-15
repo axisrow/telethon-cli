@@ -1,4 +1,5 @@
 import argparse
+import sys
 
 from conftest import _write_user_config
 from telethon_cli import app
@@ -138,3 +139,10 @@ def test_config_show_lists_client_tuning_with_its_source(monkeypatch, project_ro
 
     assert payload["timeout"] == {"value": "5", "source": "TG_TIMEOUT in environment"}
     assert payload["auto_reconnect"] == {"value": None, "source": None}
+
+
+def test_main_refuses_a_python_below_the_supported_floor(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "version_info", (3, 9, 6))
+
+    assert app.main([]) == 2
+    assert "3.11" in capsys.readouterr().err
