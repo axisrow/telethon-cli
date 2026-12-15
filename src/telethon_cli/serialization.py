@@ -275,7 +275,7 @@ def flag_hint(parameter, annotation):
     return "a number" if float in allowed else "an integer"
 
 
-def parse_typed_value(value, annotation, flag):
+def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
     """Reads a flag's text as the parameter's annotation says.
 
     A JSON object, and a parameter whose annotation names no plain type (an
@@ -283,7 +283,10 @@ def parse_typed_value(value, annotation, flag):
     For a plain type the value is of that type or the text itself, never of
     another JSON type: ``--message 12345`` is the text "12345", where it used
     to be the number. A parameter of ``OBJECT_BUILDERS`` gets its object built
-    from the flag; one of ``NOT_FROM_A_FLAG`` is refused as text.
+    from the flag; one of ``NOT_FROM_A_FLAG`` is refused as text. ``default``
+    is the parameter's Python default: an explicit ``null`` is refused unless
+    it is ``None``, where ``--limit null`` asks for telethon's own default of
+    "no limit" (issue #30).
     """
     parameter = flag[len("--"):].replace("-", "_")
     builder = OBJECT_BUILDERS.get(parameter, (None, None))[1]
@@ -305,6 +308,9 @@ def parse_typed_value(value, annotation, flag):
         return parse_cli_value(value)
     if decoded is not _NOT_JSON and type(decoded) in allowed:
         return decoded
+    if decoded is None and default is None:
+        # The parameter's Python default is None: `--flag null` asks for it.
+        return None
     if bool in allowed:
         lowered = value.lower()
         if lowered in ("true", "1"):

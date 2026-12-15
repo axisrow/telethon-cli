@@ -222,8 +222,17 @@ of a flag is read as the parameter's type says:
   'abc'`), and an integer parameter takes an integer only.
 - **Booleans are `true` or `false`** (also `1` or `0`): `--link-preview false`.
   Anything else is refused.
-- **`null` is allowed only for a parameter Telethon marks optional**, where it
-  means "not set": `--parse-mode null`. For any other parameter it is text.
+- **`null` is allowed only for a parameter whose Telethon default is `None`**,
+  where it means "not set": `--parse-mode null`, or `--limit null` on
+  `get-messages` and `iter-messages`, which asks for the whole history. For
+  any other parameter `null` is text.
+
+`messages get-messages` reads one message unless you ask for more — the same
+default as `client.get_messages(chat)` in Python, which the flag call no
+longer loses: `--entity me` without `--limit` means `--limit 1`, for the flags
+and for `--args-json`/`--kwargs-json` alike. A `--min-id` + `--max-id` pair
+keeps Telethon's range reading, `--ids` works as before, and `iter-messages`
+without `--limit` still pages through everything.
 
 A parameter whose type does not settle the reading keeps the older one: the
 value is JSON when it is valid JSON, otherwise the text itself. That is the

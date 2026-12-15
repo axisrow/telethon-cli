@@ -656,11 +656,37 @@ async def _run_public_command_async(namespace, command, args, kwargs):
         await client.disconnect()
 
 
+def _default_get_messages_limit(command, args, kwargs):
+    """``get_messages`` is ``iter_messages`` with one positional argument's
+    defaults: telethon substitutes ``limit=1``, or ``None`` for a
+    ``min_id``+``max_id`` range, but only when it receives exactly one
+    positional argument (client/messages.py). The dispatcher passes every
+    argument by name, so the substitution never fired and ``--entity`` without
+    ``--limit`` paged through the whole chat. The same safe default applies to
+    flags and JSON; ``--limit`` wins whenever it was given — 0, a number, or
+    an explicit ``null`` (= None: read everything) — and ``iter-messages``
+    keeps its own semantics."""
+    if command.name != "get_messages":
+        return
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return  # a binding error: _validate_call reports it itself
+    if "limit" in bound.arguments:
+        return
+    ranged = "min_id" in bound.arguments and "max_id" in bound.arguments
+    kwargs["limit"] = None if ranged else 1
+
+
 def run_public_command(namespace, command, args, kwargs):
     # Before a client exists: a branch telethon cannot run must not connect,
     # and a flag it would silently drop must not send.
     _refuse_upstream_gap(command.name, kwargs)
     _refuse_dropped_flags(command, args, kwargs)
+    _default_get_messages_limit(command, args, kwargs)
     return _run(_run_public_command_async(namespace, command, args, kwargs))
 
 

@@ -114,6 +114,41 @@ def test_parse_typed_value_refuses_what_the_annotation_does_not_allow(annotation
         parse_typed_value(text, annotation, "--x")
 
 
+# --- an explicit null means the parameter's default of None (issue #30) ------
+
+
+@pytest.mark.parametrize(
+    "annotation, text, default, expected",
+    [
+        # `--limit null` is None, not missing: telethon's own "no limit".
+        (float, "null", None, None),
+        # So are the bool and text parameters whose Python default is None.
+        (bool, "null", None, None),
+        (str, "null", None, None),
+        # 0 and a number stay numbers, distinct from the missing flag.
+        (float, "0", None, 0),
+        (float, "7", None, 7),
+        # Where the default is not None, the word stays the text it is.
+        (str, "null", "", "null"),
+    ],
+)
+def test_an_explicit_null_is_read_against_the_parameter_default(annotation, text, default, expected):
+    assert parse_typed_value(text, annotation, "--limit", default=default) == expected
+
+
+@pytest.mark.parametrize(
+    "annotation, text, default",
+    [
+        (float, "null", 0),
+        (bool, "null", False),
+        (float, "null", inspect.Parameter.empty),
+    ],
+)
+def test_an_explicit_null_is_refused_where_the_default_is_not_none(annotation, text, default):
+    with pytest.raises(CLIError):
+        parse_typed_value(text, annotation, "--x", default=default)
+
+
 def test_json_objects_and_lists_still_go_through_the_payload_helpers(monkeypatch):
     monkeypatch.setattr(serialization, "ensure_developer_mode_enabled", lambda _feature_name: None)
     peer = {"$call": {"path": "telethon.tl.types.PeerUser", "args": [7]}}
