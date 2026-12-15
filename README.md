@@ -392,6 +392,22 @@ The second command answers with the exported link (abridged):
   another Telegram client; `--entity` with `--folder` is not affected. The
   check is made against the installed Telethon, so it goes away by itself
   with a build that has the request.
+- Telethon 1.46.0 accepts some `messages send-message` and `uploads send-file`
+  flags but silently leaves them out of the request it sends: with `--file`,
+  `send_message` forwards only part of its parameters to `send_file`, whose
+  album branch drops options such as `--buttons` and `--ttl` of the
+  single-file branch, whose request never receives `--noforwards`,
+  `--invert-media`, `--allow-paid-floodskip`, `--schedule-repeat-period`,
+  `--allow-paid-stars`, `--suggested-post`, `--quick-reply-shortcut` or
+  `--update-stickersets-order`; without a file the text branch drops
+  `--invert-media` and `--quick-reply-shortcut`; and `send_file` ignores every
+  `**kwargs` key, so a `--kwargs-json` extra changes nothing. The CLI refuses
+  such a command with exit code `2` before a client exists and names the
+  flags, instead of reporting success for a `--noforwards` (or a paid, or a
+  scheduled) option that was never requested. A flag at its default value is
+  not refused, and the check is held to the real methods of the installed
+  Telethon by the test suite, so a build that forwards the fields stops
+  refusing.
 
 ## Schema Drift (temporary)
 
