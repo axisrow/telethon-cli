@@ -337,6 +337,38 @@ def test_a_flat_list_for_an_album_is_one_list_for_the_whole_album(monkeypatch, t
     _serialized(transport)
 
 
+def test_a_positional_album_is_an_album_too(monkeypatch, transport, capsys):
+    """`--args-json` gives the album as the second positional argument. The
+    branch is read from the call bound as the method is called, `self` left
+    out: with `self` in the signature the album landed on `entity`, the file
+    read as missing, and the call was refused as a single file."""
+    transport.input_peers = SELF
+    transport.answers = [_sent()]
+    album = json.dumps(["me", [json.loads(DICE), json.loads(DICE)]])
+
+    code, captured = _run(
+        monkeypatch, capsys, "uploads", "send-file", "--args-json", album,
+        "--caption", '["a", "b"]', "--formatting-entities", json.dumps([[BOLD], [ITALIC]]))
+
+    assert (code, captured.err) == (0, "")
+    (request,) = transport.requests
+    assert isinstance(request, SendMultiMediaRequest)
+    assert _entities_per_file(request) == [["MessageEntityBold"], ["MessageEntityItalic"]]
+    _serialized(transport)
+
+
+def test_a_positional_single_file_is_refused_like_the_flag(monkeypatch, transport, capsys):
+    transport.input_peers = SELF
+
+    code, captured = _run(
+        monkeypatch, capsys, "uploads", "send-file",
+        "--args-json", json.dumps(["me", json.loads(DICE)]), "--caption", "c",
+        "--formatting-entities", json.dumps([[BOLD]]))
+
+    assert (code, transport.created, transport.requests) == (2, [], [])
+    assert "takes one flat list of entities" in captured.err
+
+
 @pytest.mark.parametrize("group, name", [("uploads", "send-file"), ("messages", "send-message")])
 def test_help_names_both_forms_of_the_entities_with_an_example_each(group, name):
     help_text = _help(group, name)

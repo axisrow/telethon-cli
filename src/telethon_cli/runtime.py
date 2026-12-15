@@ -613,6 +613,18 @@ async def _write_async(namespace, operation, send):
     return result
 
 
+def _as_called(signature):
+    """``signature`` as the method is called, ``self`` left out. The registry
+    still keeps the unbound signature on this head (PR #63 takes ``self`` off
+    there): bound with it, a positional argument lands one parameter early,
+    and a positional album read as no file (issue #39). A no-op once the
+    signature has no ``self``."""
+    parameters = list(signature.parameters.values())
+    if parameters and parameters[0].name in ("self", "cls"):
+        return signature.replace(parameters=parameters[1:])
+    return signature
+
+
 def _bound(command, args, kwargs):
     """The call bound to the command's signature, or ``None`` when it does not
     bind: the check that binds it for good reports that itself."""
@@ -620,7 +632,7 @@ def _bound(command, args, kwargs):
     if signature is None:
         return None
     try:
-        return signature.bind_partial(*args, **kwargs)
+        return _as_called(signature).bind_partial(*args, **kwargs)
     except TypeError:
         return None
 
@@ -699,6 +711,7 @@ def _refuse_mistyped_arguments(command, args, kwargs):
 
     signature = getattr(command, "signature", None)
     if signature is not None:
+        signature = _as_called(signature)
         check_arguments(signature, args, kwargs, command.name)
         _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs)
 
@@ -709,7 +722,8 @@ def _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs):
     on to ``send_file``. For a single file a nested list used to pass and to
     fail at the wire (``TypeError``), after the client had connected: it is
     refused here, before any client exists. The branch is the one the send
-    guards read (``_send_branch``)."""
+    guards read (``_send_branch``), of the call bound as the method is
+    called, so a positional album is an album too."""
     from .serialization import one_list_per_file
 
     if command.name not in ("send_message", "send_file"):

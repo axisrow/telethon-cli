@@ -255,6 +255,16 @@ def test_a_fraction_of_a_count_in_the_json_arguments_too(
     assert "--limit must be an integer, not 1.5" in captured.err
 
 
+def test_a_fraction_of_a_count_given_positionally(monkeypatch, transport, capsys):
+    """`--args-json` gives the limit as the second positional argument. The
+    call is read as the method is called, `self` left out: with `self` in the
+    signature it landed on `entity`, which is loose, and went on to telethon."""
+    code, captured = _run(monkeypatch, capsys, "messages", "iter-messages", "--args-json", '["me", 1.5]')
+
+    assert (code, transport.created, transport.requests) == (2, [], [])
+    assert "--limit must be an integer, not 1.5" in captured.err
+
+
 def test_whole_counts_and_no_count_reach_the_wire(monkeypatch, transport, capsys):
     transport.input_peers = {"me": types.InputPeerSelf()}
     for limit in ("0", "1", "null"):

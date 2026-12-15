@@ -311,6 +311,22 @@ def test_a_null_max_id_is_no_maximum_so_the_ids_are_read(monkeypatch, transport,
 
 
 @pytest.mark.parametrize(
+    "extra", [("--entity", "me", "--message", "[3, 10]"), ("--args-json", '["me", [3, 10]]')],
+    ids=["by flag", "positional"])
+def test_message_ids_name_what_to_read_up_to_however_they_are_given(monkeypatch, transport, capsys, extra):
+    """By flag, or as the second positional argument of `--args-json`: the
+    call is read as the method is called, `self` left out."""
+    transport.input_peers = {"me": types.InputPeerSelf()}
+    transport.answers = [_affected()]
+
+    code, captured = _run(monkeypatch, capsys, "messages", "send-read-acknowledge", *extra)
+
+    assert (code, captured.err) == (0, ""), extra
+    assert [request.max_id for request in transport.requests] == [10]
+    _serialized(transport)
+
+
+@pytest.mark.parametrize(
     "message",
     [
         "[]",
