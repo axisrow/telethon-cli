@@ -350,10 +350,12 @@ def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
     of that type or the text itself, never of another JSON type: ``--message
     12345`` is the text "12345", where it used to be the number, and a
     numeric-looking file stays a path. A parameter of ``OBJECT_BUILDERS`` gets
-    its object built from the flag; one of ``NOT_FROM_A_FLAG`` is refused as
-    text. ``default`` is the parameter's Python default: an explicit ``null``
-    is refused unless it is ``None``, where ``--limit null`` asks for
-    telethon's own default of "no limit" (issue #30).
+    its object built from the flag, unless the object is an explicit
+    ``$ref``/``$call`` payload, which materializes like on any other
+    parameter; one of ``NOT_FROM_A_FLAG`` is refused as text. ``default`` is
+    the parameter's Python default: an explicit ``null`` is refused unless
+    it is ``None``, where ``--limit null`` asks for telethon's own default of
+    "no limit" (issue #30).
     """
     parameter = flag[len("--"):].replace("-", "_")
     builder = OBJECT_BUILDERS.get(parameter, (None, None))[1]
@@ -362,7 +364,11 @@ def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
         decoded = json.loads(value)
     except ValueError:
         decoded = _NOT_JSON
-    if builder is not None:
+    if builder is not None and not (isinstance(decoded, dict) and _carries_payload(decoded)):
+        # The flag's own object format (JSON rows of buttons, a filter class
+        # name, hex) — unless the object is an explicit $ref/$call payload,
+        # which materializes like on any other parameter. A list stays here:
+        # `_build_buttons` reads row-level $ref/$call itself.
         return builder(value, flag)
     if isinstance(decoded, (dict, list)):
         if _carries_payload(decoded) or allowed is None:

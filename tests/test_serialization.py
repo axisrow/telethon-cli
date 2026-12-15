@@ -223,6 +223,27 @@ def test_a_ref_or_call_under_telethon_tl_types_needs_no_developer_mode():
     assert type(peer) is types.PeerUser and peer.user_id == 7
 
 
+def test_a_builder_param_materializes_an_explicit_payload():
+    # `--buttons`/`--filter` keep their own object format, but an explicit
+    # $ref/$call payload materializes like on any other parameter (PR #60
+    # review): telethon.tl.types needs no developer mode.
+    markup = parse_typed_value(
+        '{"$call": {"path": "telethon.tl.types.ReplyInlineMarkup", "kwargs": {"rows": []}}}',
+        typing.Optional["hints.MarkupLike"], "--buttons")
+    filter_class = parse_typed_value(
+        '{"$ref": "telethon.tl.types.ChannelParticipantsAdmins"}',
+        'typing.Union[types.TypeMessagesFilter, typing.Type[types.TypeMessagesFilter]]', "--filter")
+
+    assert type(markup).__name__ == "ReplyInlineMarkup"
+    assert filter_class is types.ChannelParticipantsAdmins
+    # A list stays on the builder: its rows read $ref/$call themselves
+    # ($ref brings the class, as everywhere).
+    rows = parse_typed_value('[{"$ref": "telethon.tl.types.KeyboardButton"}]',
+                             typing.Optional["hints.MarkupLike"], "--buttons")
+
+    assert rows[0][0] is types.KeyboardButton
+
+
 def test_a_ref_or_call_anywhere_else_still_needs_developer_mode():
     with pytest.raises(CLIError, match="developer mode"):
         materialize_payload({"$ref": "telethon.TelegramClient"})
