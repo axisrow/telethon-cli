@@ -158,26 +158,6 @@ python -m telethon_cli registry public --output json
 telethon-cli users get-me --output json
 ```
 
-Dangerous features are gated behind project-wide developer mode. Enable it once
-from settings and explicitly confirm the warning before using `call`,
-`registry project`, or the `$ref` and `$call` payload helpers anywhere but
-under `telethon.tl.types` (see "Flag values"):
-
-```bash
-telethon-cli settings developer-mode --enable --accept-dangerous-features
-```
-
-Examples:
-
-```bash
-telethon-cli users get-me --output json
-telethon-cli messages send-message --entity me --message "hello"
-telethon-cli call telethon.utils.parse_phone --args-json '["+1 234 567"]'
-telethon-cli call telethon.tl.functions.help.GetConfigRequest --client-invoke --output json
-telethon-cli settings show --output json
-telethon-cli config show --output json
-```
-
 ## Flag values
 
 Every command has one flag per parameter of its Telethon method, and the value
@@ -228,6 +208,26 @@ refused with a message that says so, and `--help` marks the flag.
 
 `--args-json` and `--kwargs-json` are not affected: they carry values that are
 already JSON.
+
+Dangerous features are gated behind project-wide developer mode. Enable it once
+from settings and explicitly confirm the warning before using `call`,
+`registry project`, or the `$ref` and `$call` payload helpers anywhere but
+under `telethon.tl.types` (see "Flag values"):
+
+```bash
+telethon-cli settings developer-mode --enable --accept-dangerous-features
+```
+
+Examples:
+
+```bash
+telethon-cli users get-me --output json
+telethon-cli messages send-message --entity me --message "hello"
+telethon-cli call telethon.utils.parse_phone --args-json '["+1 234 567"]'
+telethon-cli call telethon.tl.functions.help.GetConfigRequest --client-invoke --output json
+telethon-cli settings show --output json
+telethon-cli config show --output json
+```
 
 ## Forums
 
