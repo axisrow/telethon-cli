@@ -169,7 +169,12 @@ telethon-cli login
 telethon-cli users get-me --output json
 ```
 
-To remove the saved session and force a fresh login next time:
+To remove the saved session and force a fresh login next time. The session
+file carries the `--session` name with `.session` appended, unless the name
+already ends with it (Telethon's own rule, so `--session with.dot` is the file
+`with.dot.session`), and `logout` removes exactly that file and its
+`-journal`, `-shm` and `-wal` companions, whatever dots are in the name or its
+directory. A neighbouring file of another name is never touched:
 
 ```bash
 telethon-cli logout

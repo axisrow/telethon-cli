@@ -223,13 +223,19 @@ def _run(value):
     return value
 
 
+def _session_db_path(session):
+    """The file telethon opens for a session given as text: ``SQLiteSession``
+    appends ``.session`` unless the name already ends with it, so any other
+    dot is part of the name — ``with.dot`` is ``with.dot.session``. Found, and
+    removed, by no other rule (issue #51)."""
+    name = str(session)
+    if not name.endswith(".session"):
+        name += ".session"
+    return Path(name)
+
+
 def _session_exists(session):
-    session_path = Path(session)
-    if session_path.exists():
-        return True
-    if session_path.suffix:
-        return False
-    return session_path.with_suffix(".session").exists()
+    return _session_db_path(session).exists()
 
 
 def _ensure_session_directory(session):
@@ -241,8 +247,7 @@ def _ensure_session_directory(session):
 
 
 def _session_file_paths(session):
-    session_path = Path(session)
-    db_path = session_path if session_path.suffix else session_path.with_suffix(".session")
+    db_path = _session_db_path(session)
     return (
         db_path,
         Path(str(db_path) + "-journal"),
