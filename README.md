@@ -441,6 +441,37 @@ Notes:
 - Constructors newer than the newest obtainable schema cannot be synthesized;
   the probe lists such ids as unpatchable.
 
+## Commands that cannot outlive one run
+
+Every command connects, runs and disconnects. A few commands therefore cannot
+do what their Telethon method does in a program that stays alive. They stay,
+for the one-to-one coverage, and `--help` says so next to them.
+
+- `base is-connected` connects with the current settings and answers for real:
+  `false` means the connection could not be made.
+- `base set-proxy --proxy <url>` takes a proxy URL like the `--proxy` flag of
+  the other commands, applies it and connects through it, to tell whether it
+  works:
+
+  ```bash
+  telethon-cli base set-proxy --proxy socks5://user:pass@host:1080 --output json
+  ```
+
+  ```json
+  {"connected": true, "proxy": "socks5://user:***@host:1080"}
+  ```
+
+  A proxy it cannot connect through is refused with exit code `2`. The next
+  command still reads its proxy from `--proxy` or `TG_PROXY`.
+- `base disconnect` has nothing to disconnect.
+- `dialogs conversation` and `account takeout` return an object bound to the
+  live client, which is gone when the command ends.
+- `updates on`, `updates add-event-handler` and `updates remove-event-handler`
+  register handlers in a process that ends with the command.
+
+`registry public` carries the same note on each of these commands, as a `note`
+field.
+
 ## Release Process
 
 Build and validate release artifacts locally before uploading:

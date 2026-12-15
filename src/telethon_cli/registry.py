@@ -27,6 +27,10 @@ class PublicCommand:
     # A hand-written write (``CURATED_WRITES``): ``app`` runs it through
     # ``runtime.run_write`` instead of calling a method of the client.
     write: bool = False
+    # What keeps the command from doing its method's job in a process that
+    # runs one command and exits (``ONE_SHOT_NOTES``); ``--help`` and
+    # ``registry public`` show it next to the command.
+    note: str = ""
 
 
 # Hand-written writes that are public commands of their group, listed by
@@ -80,6 +84,7 @@ def _command(group, name, dotted_path, member, write=False):
         signature=inspect.signature(member),
         summary=_summary(member),
         write=write,
+        note=ONE_SHOT_NOTES.get(name, ""),
     )
 
 
@@ -159,3 +164,15 @@ def discover_project_callables():
                                 method_name=child.name,
                             ))
     return tuple(records)
+
+
+# Commands whose method only makes sense in a program that stays alive. Each
+# stays a command, for the 1:1 coverage, and says here what it cannot do.
+ONE_SHOT_NOTES = {
+    "disconnect": "no effect in a single command: every command disconnects when it ends",
+    "conversation": "returns a Conversation bound to a live client, which is gone when the command ends",
+    "takeout": "returns a client for the takeout session, which is gone when the command ends",
+    "on": "registers an event handler in this process, which ends with the command",
+    "add_event_handler": "registers an event handler in this process, which ends with the command",
+    "remove_event_handler": "removes an event handler of this process, which has none",
+}

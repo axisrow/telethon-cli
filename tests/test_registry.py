@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from telethon_cli import app, registry
 from telethon_cli.registry import CallableRecord
 
@@ -79,3 +81,26 @@ def test_discover_project_callables_skips_missing_optional_packages_and_keeps_me
         kind="method",
         method_name="run",
     ) in records
+
+
+def test_one_shot_notes_belong_to_real_commands():
+    commands = {command.name: command for command in registry.discover_public_commands()}
+
+    assert set(registry.ONE_SHOT_NOTES) <= set(commands)
+    assert commands["disconnect"].note == registry.ONE_SHOT_NOTES["disconnect"]
+    assert commands["get_me"].note == ""
+
+
+def test_registry_public_shows_a_note_only_where_there_is_one(capsys):
+    assert app.main(["registry", "public", "--output", "json"]) == 0
+
+    listed = {(item["group"], item["command"]): item for item in json.loads(capsys.readouterr().out)}
+    assert listed["base", "disconnect"]["note"] == registry.ONE_SHOT_NOTES["disconnect"]
+    assert "note" not in listed["base", "connect"]
+
+
+def test_help_marks_a_command_that_has_no_effect_in_a_single_run(capsys):
+    with pytest.raises(SystemExit):
+        app.build_parser().parse_args(["base", "disconnect", "--help"])
+
+    assert "no effect in a single command" in capsys.readouterr().out

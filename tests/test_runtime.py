@@ -309,12 +309,12 @@ def test_no_auto_connect_command_uses_single_client_instance(monkeypatch, tmp_pa
 
     result = runtime.run_public_command(
         _namespace(api_id=100, api_hash="hash"),
-        _command("is_connected", "telethon.client.telegrambaseclient.TelegramBaseClient.is_connected"),
+        _command("disconnect", "telethon.client.telegrambaseclient.TelegramBaseClient.disconnect"),
         [],
         {},
     )
 
-    assert result is False
+    assert result is None
     assert len(created_clients) == 1
     assert created_clients[0].connected is False
     assert created_clients[0].disconnected is True

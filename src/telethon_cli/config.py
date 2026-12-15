@@ -3,7 +3,7 @@ import math
 import os
 from pathlib import Path
 import shlex
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from .errors import CLIError
 from .settings import find_project_root, load_user_config, user_config_path
@@ -273,6 +273,18 @@ def _canonicalize_environment(values, scope):
         )
 
     return canonical
+
+
+def mask_proxy(value):
+    """The proxy URL with its password replaced by ``***``, for output."""
+    if not value:
+        return value
+    split = urlsplit(value)
+    if not split.password:
+        return value
+    host_port = split.netloc.rsplit("@", 1)[1]
+    masked_netloc = "{}:***@{}".format(split.username, host_port)
+    return urlunsplit((split.scheme, masked_netloc, split.path, split.query, split.fragment))
 
 
 def resolve_env_file(namespace):
