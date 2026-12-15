@@ -233,7 +233,9 @@ of a flag is read as the parameter's type says:
 `messages get-messages` reads one message unless you ask for more — the same
 default as `client.get_messages(chat)` in Python, which the flag call no
 longer loses: `--entity me` without `--limit` means `--limit 1`, for the flags
-and for `--args-json`/`--kwargs-json` alike. A `--min-id` + `--max-id` pair
+and for `--args-json`/`--kwargs-json` alike. A limit given as the second
+`--args-json` argument (`["me", 5]`, `["me", 0]`, `["me", null]`) is a given
+limit, like `--limit 5`. A `--min-id` + `--max-id` pair
 keeps Telethon's range reading, `--ids` works as before, and `iter-messages`
 without `--limit` still pages through everything.
 
@@ -276,7 +278,20 @@ refused with a message that says so, and `--help` marks the flag.
 `true or false`, or the form of an object.
 
 `--args-json` and `--kwargs-json` are not affected: they carry values that are
-already JSON.
+already JSON. Positional JSON follows the method's own order, `self` not
+counted: `--args-json '["me", 5]'` on `get-messages` is `--entity me --limit 5`.
+
+Everything a command was given — flags, `--args-json`, `--kwargs-json` and the
+`-file` forms — is checked against the method's signature before a client
+exists. A missing parameter, one given both positionally and by flag, an
+unknown `--kwargs-json` name or too many positional arguments exit with `2`,
+name the parameter, and never connect, sign in or send:
+
+```bash
+telethon-cli messages send-message --message hi
+# exit 2: Invalid arguments for telethon.client.messages.MessageMethods.send_message:
+#         missing a required argument: 'entity'
+```
 
 Dangerous features are gated behind project-wide developer mode. Enable it once
 from settings and explicitly confirm the warning before using `call`,
@@ -425,7 +440,9 @@ The second command answers with the exported link (abridged):
   scheduled) option that was never requested. A flag at its default value is
   not refused, and the check is held to the real methods of the installed
   Telethon by the test suite, so a build that forwards the fields stops
-  refusing.
+  refusing. The check reads the call the method receives, so an album given
+  to `uploads send-file` in `--args-json` (`["me", [file, file]]`) is refused
+  with `--buttons` or `--ttl` like one given by `--file`.
 
 ## Schema Drift (temporary)
 

@@ -87,16 +87,22 @@ SIGN_IN_METHODS = frozenset({
 CONNECT_FIRST_METHODS = SIGN_IN_METHODS | frozenset({"is_connected"})
 
 
+def _bind_arguments(signature, args, kwargs, label):
+    """The call bound to ``signature``: one that does not bind is a ``CLIError``
+    that says why (a missing or repeated parameter, an unknown name)."""
+    try:
+        return signature.bind(*args, **kwargs)
+    except TypeError as exc:
+        raise CLIError("Invalid arguments for {}: {}".format(label, exc)) from exc
+
+
 def _validate_call(target, args, kwargs, label):
     try:
         signature = inspect.signature(target)
     except (TypeError, ValueError):
         return
 
-    try:
-        signature.bind(*args, **kwargs)
-    except TypeError as exc:
-        raise CLIError("Invalid arguments for {}: {}".format(label, exc)) from exc
+    _bind_arguments(signature, args, kwargs, label)
 
 
 def _refuse_upstream_gap(method, kwargs):
@@ -167,14 +173,14 @@ def _send_branch(bound):
 def _refuse_dropped_flags(command, args, kwargs):
     """Before a client exists: refuses a flag the installed telethon accepts
     but silently leaves out of the request it sends (``_DROPPED_FLAGS``), and
-    a ``--kwargs-json`` key the method only swallows as ``**kwargs``."""
+    a ``--kwargs-json`` key the method only swallows as ``**kwargs``. The
+    arguments are already bound to the signature the method is called with
+    (``run_public_command``), so a positional ``file`` picks the branch like
+    ``--file`` does."""
     signature = getattr(command, "signature", None)
     if signature is None:
         return
-    try:
-        bound = signature.bind_partial(*args, **kwargs)
-    except TypeError:
-        return  # a binding error: _validate_call reports it itself
+    bound = signature.bind_partial(*args, **kwargs)
 
     # telethon methods that take ``**kwargs`` (send_file) change nothing for a
     # key the signature does not name.
@@ -640,7 +646,6 @@ async def _run_public_command_async(namespace, command, args, kwargs):
 
     try:
         method = getattr(client, command.name)
-        _validate_call(method, args, kwargs, command.dotted_path)
         if command.name == "disconnect" and not client.is_connected():
             # Nothing was ever connected in this process: running telethon's
             # disconnect would only record an empty update state over the
@@ -686,17 +691,15 @@ def _default_get_messages_limit(command, args, kwargs):
     argument by name, so the substitution never fired and ``--entity`` without
     ``--limit`` paged through the whole chat. The same safe default applies to
     flags and JSON; ``--limit`` wins whenever it was given — 0, a number, or
-    an explicit ``null`` (= None: read everything) — and ``iter-messages``
-    keeps its own semantics."""
+    an explicit ``null`` (= None: read everything) — as a flag, as the
+    positional ``--args-json`` limit or as a ``--kwargs-json`` key, and
+    ``iter-messages`` keeps its own semantics."""
     if command.name != "get_messages":
         return
     signature = getattr(command, "signature", None)
     if signature is None:
         return
-    try:
-        bound = signature.bind_partial(*args, **kwargs)
-    except TypeError:
-        return  # a binding error: _validate_call reports it itself
+    bound = signature.bind_partial(*args, **kwargs)
     if "limit" in bound.arguments:
         return
     ranged = "min_id" in bound.arguments and "max_id" in bound.arguments
@@ -704,8 +707,13 @@ def _default_get_messages_limit(command, args, kwargs):
 
 
 def run_public_command(namespace, command, args, kwargs):
-    # Before a client exists: a branch telethon cannot run must not connect,
-    # and a flag it would silently drop must not send.
+    # Before a client exists: a call the method cannot take, a branch telethon
+    # cannot run, and a flag it would silently drop must neither connect nor
+    # send. The binding comes first (issue #52), so the guards below read a
+    # call that is known to bind, whether it came from flags or from JSON.
+    signature = getattr(command, "signature", None)
+    if signature is not None:
+        _bind_arguments(signature, args, kwargs, command.dotted_path)
     _refuse_upstream_gap(command.name, kwargs)
     _refuse_dropped_flags(command, args, kwargs)
     _default_get_messages_limit(command, args, kwargs)

@@ -22,6 +22,7 @@ class PublicCommand:
     name: str
     cli_name: str
     dotted_path: str
+    # The signature the command is called with: the method's, without `self`.
     signature: inspect.Signature
     summary: str
     # A hand-written write (``CURATED_WRITES``): ``app`` runs it through
@@ -75,13 +76,26 @@ def _group(cls):
     return GROUP_RENAMES.get(module_name, module_name)
 
 
+def _called_signature(member):
+    """``member``'s signature as the command calls it. A method of the client
+    is bound when it runs, so ``self`` is not one of its arguments: bound to
+    the unbound signature, every positional JSON argument lands one parameter
+    early (issue #52). A static method has no ``self`` and a class method has
+    lost its ``cls`` on the class already."""
+    signature = inspect.signature(member)
+    parameters = list(signature.parameters.values())
+    if parameters and parameters[0].name in ("self", "cls"):
+        signature = signature.replace(parameters=parameters[1:])
+    return signature
+
+
 def _command(group, name, dotted_path, member, write=False):
     return PublicCommand(
         group=group,
         name=name,
         cli_name=name.replace("_", "-"),
         dotted_path=dotted_path,
-        signature=inspect.signature(member),
+        signature=_called_signature(member),
         summary=_summary(member),
         write=write,
         note=ONE_SHOT_NOTES.get(name, ""),
