@@ -283,7 +283,7 @@ NOT_FROM_A_FLAG = {
 # and `MessageLike`, which all read as text, although the input location casts
 # from no text, the output is a path, and a message is an object or a file id.
 # Keyed by method too: `file` is the input of `iter_download` and the output
-# of the rest.
+# of the rest. The forms come from runtime, where the refusals show them too.
 _BYTES_INSTEAD = (
     "; for the bytes instead of a file, give the type itself, "
     "'{\"$ref\": \"builtins.bytes\"}' (developer mode)")
@@ -291,8 +291,9 @@ FLAG_HINTS = {
     "download_file": {
         "input_location": (
             "the file location, which is never text (a path is not one): a $call of "
-            "telethon.tl.types, which needs no developer mode, such as '{}', or the Document "
-            "or Photo itself".format(LOCATION_FORM)),
+            "telethon.tl.types, such as '{}', or the Document or Photo itself. A file reference "
+            "is bytes, so that form needs developer mode; without it, only a location without "
+            "a reference can be given (README, \"Downloads\")".format(LOCATION_FORM)),
         "file": "the output path (an existing file is overwritten); omitted, the bytes are returned",
     },
     "iter_download": {
@@ -300,9 +301,9 @@ FLAG_HINTS = {
     },
     "download_media": {
         "message": (
-            "the media to download: a $call of telethon.tl.types, which needs no developer "
-            "mode, such as '{}', or a Bot API file id; a message id is not looked "
-            "up".format(MEDIA_FORM)),
+            "the media to download: a Bot API file id, which needs no developer mode, or a "
+            "$call of telethon.tl.types such as '{}' (developer mode: a file reference is "
+            "bytes); a message id is not looked up".format(MEDIA_FORM)),
         "file": (
             "the output path or directory (an existing file is overwritten); omitted, the media "
             "is saved in the current directory under its own name" + _BYTES_INSTEAD),

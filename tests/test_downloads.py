@@ -22,21 +22,48 @@ from telethon_cli import app, runtime
 
 CLIENT_FLAGS = ("--session", "qa", "--api-id", "100", "--api-hash", "hash")
 BYTES_A_B_C_D = {"__type__": "bytes", "hex": "41424344"}
-# What a `$call` under telethon.tl.types builds, which needs no developer mode.
+# A file location without a file reference, a profile photo's: the one kind a
+# `$call` under telethon.tl.types builds whole, so it needs no developer mode.
 LOCATION = json.dumps({"$call": {
-    "path": "telethon.tl.types.InputFileLocation",
-    "kwargs": {"volume_id": 1, "local_id": 2, "secret": 3, "file_reference": ""}}})
-# The document of no other data center: the scripted sender stands for this one.
-MEDIA = json.dumps({"$call": {
-    "path": "telethon.tl.types.MessageMediaDocument",
-    "kwargs": {"document": {"$call": {
-        "path": "telethon.tl.types.Document",
-        "kwargs": {"id": 5, "access_hash": 6, "file_reference": "", "date": "2026-01-01 00:00:00+00:00",
-                   "mime_type": "application/pdf", "size": 4, "dc_id": None, "attributes": []}}}}}})
+    "path": "telethon.tl.types.InputPeerPhotoFileLocation",
+    "kwargs": {"peer": {"$call": {"path": "telethon.tl.types.InputPeerUser", "args": [1, 2]}},
+               "photo_id": 3, "big": True}}})
+# A file reference is bytes, which a `$call` carries in developer mode only.
+FROM_HEX = {"$call": {"path": "builtins.bytes.fromhex", "args": ["00ff"]}}
+
+
+def _call(name, *args, **kwargs):
+    """A `$call` of a constructor of telethon.tl.types."""
+    spec = {"path": "telethon.tl.types." + name}
+    if args:
+        spec["args"] = list(args)
+    if kwargs:
+        spec["kwargs"] = kwargs
+    return {"$call": spec}
+
+
+def _document(reference):
+    """A document whose file reference is ``reference``. It is of no other data
+    center: the scripted sender stands for this one."""
+    return _call("Document", id=5, access_hash=6, file_reference=reference,
+                 date="2026-01-01 00:00:00+00:00", mime_type="application/pdf",
+                 size=4, dc_id=None, attributes=[])
+
+
+def _document_location(reference):
+    return json.dumps(_call("InputDocumentFileLocation", id=5, access_hash=6,
+                            file_reference=reference, thumb_size=""))
+
+
+def _media(reference):
+    return json.dumps(_call("MessageMediaDocument", document=_document(reference)))
+
+
+MEDIA = _media(FROM_HEX)
 
 
 def _location():
-    return types.InputFileLocation(volume_id=1, local_id=2, secret=3, file_reference=b"")
+    return types.InputPeerPhotoFileLocation(peer=types.InputPeerUser(1, 2), photo_id=3, big=True)
 
 
 def _offline_client(sender):
@@ -59,6 +86,10 @@ def _serves(data):
 
 def _script(transport, data):
     transport.answers = [_serves(data)] * 8
+
+
+def _developer_mode(project_root):
+    (project_root / ".telethon-cli.json").write_text('{"developer_mode": true}', encoding="utf-8")
 
 
 def _run(monkeypatch, capsys, *arguments):
@@ -105,6 +136,27 @@ def test_telethon_empties_the_output_file_before_it_reads_the_location(tmp_path)
         asyncio.run(download())
 
     assert (target.read_bytes(), transport.requests) == (b"", [])
+
+
+def test_telethon_sends_a_file_reference_of_any_kind_after_opening_the_output(tmp_path):
+    """Why the CLI checks the reference before a client exists: telethon does not."""
+    for reference in ("", None, 5):
+        target = tmp_path / "out.bin"
+        target.write_bytes(b"kept")
+        transport = _FakeTransport()
+        transport.answers = [OSError("the connection was lost")]
+        location = types.InputDocumentFileLocation(
+            id=5, access_hash=6, file_reference=reference, thumb_size="")
+
+        async def download():
+            await _offline_client(transport).download_file(location, str(target))
+
+        with pytest.raises(OSError):
+            asyncio.run(download())
+
+        (request,) = transport.requests
+        assert request.location.file_reference == reference
+        assert target.read_bytes() == b""
 
 
 def test_telethon_divides_by_a_zero_limit():
@@ -171,6 +223,8 @@ def test_help_tells_the_location_the_media_the_output_and_the_bytes_apart(capsys
     assert "--input-location INPUT_LOCATION the file location" in download_file
     assert "telethon.tl.types.InputDocumentFileLocation" in download_file
     assert "never text" in download_file
+    assert "builtins.bytes.fromhex" in download_file
+    assert "so that form needs developer mode" in download_file
     assert "--file FILE the output path" in download_file
     assert "omitted, the bytes are returned" in download_file
 
@@ -179,8 +233,9 @@ def test_help_tells_the_location_the_media_the_output_and_the_bytes_apart(capsys
 
     download_media = _help(capsys, "downloads", "download-media")
     assert "--message MESSAGE the media to download" in download_media
+    assert "a Bot API file id, which needs no developer mode" in download_media
     assert "telethon.tl.types.MessageMediaDocument" in download_media
-    assert "Bot API file id" in download_media
+    assert "builtins.bytes.fromhex" in download_media
     assert "not looked up" in download_media
     assert "--file FILE the output path or directory" in download_media
     assert "saved in the current directory" in download_media
@@ -214,6 +269,54 @@ def test_a_location_telethon_cannot_read_is_refused_before_any_client_or_output_
     assert "Cannot cast" in captured.err
     assert "$call" in captured.err
     assert "telethon.tl.types.InputDocumentFileLocation" in captured.err
+    assert "developer mode" in captured.err
+
+
+# Every way to give a file reference that is not bytes: the reference itself,
+# then where it is given. A `$call` takes JSON, so text, `null` and a number
+# are what a location built without developer mode carries.
+_NOT_BYTES = [
+    (reference, ("downloads", "download-file", "--input-location", _document_location(reference),
+                 "--file", "out.bin"))
+    for reference in ("", None, 5, "00ff")
+] + [
+    ("", ("downloads", "iter-download", "--file", _document_location(""))),
+    ("", ("downloads", "download-file", "--kwargs-json", json.dumps({
+        "input_location": _call("InputDocumentFileLocation", id=5, access_hash=6,
+                                file_reference="", thumb_size=""),
+        "file": "out.bin"}))),
+    ("", ("downloads", "download-file", "--args-json", json.dumps([
+        _call("InputDocumentFileLocation", id=5, access_hash=6, file_reference="", thumb_size="")]),
+        "--file", "out.bin")),
+    ("", ("downloads", "download-media", "--message", _media(""), "--file", "out.bin")),
+    (None, ("downloads", "download-media", "--message", _media(None), "--file", "out.bin")),
+    ("", ("downloads", "download-media", "--kwargs-json", json.dumps({
+        "message": _call("MessageMediaDocument", document=_document(""))}))),
+    # The media under what telethon unwraps: a message, and a web page.
+    ("", ("downloads", "download-media", "--message", json.dumps(_call(
+        "Message", id=42, peer_id=_call("PeerUser", 7),
+        media=_call("MessageMediaDocument", document=_document("")))), "--file", "out.bin")),
+    ("", ("downloads", "download-media", "--message", json.dumps(_call(
+        "MessageMediaWebPage", webpage=_call(
+            "WebPage", id=1, url="https://example.org", display_url="example.org", hash=2,
+            document=_document("")))), "--file", "out.bin")),
+]
+
+
+@pytest.mark.parametrize("reference, arguments", _NOT_BYTES)
+def test_a_file_reference_that_is_not_bytes_is_refused_before_any_client_or_output_file(
+        monkeypatch, transport, capsys, reference, arguments):
+    target = Path.cwd() / "out.bin"
+    target.write_bytes(b"kept")
+
+    code, captured = _run(monkeypatch, capsys, *arguments)
+
+    assert (code, captured.out) == (2, "")
+    assert transport.created == []
+    assert transport.requests == []
+    assert target.read_bytes() == b"kept"
+    assert "a file reference is bytes, not {!r}".format(reference) in captured.err
+    assert "builtins.bytes.fromhex" in captured.err
 
 
 @pytest.mark.parametrize("arguments", [
@@ -258,10 +361,10 @@ def test_download_media_does_not_take_a_message_id_for_the_media(monkeypatch, tr
     assert "telethon.tl.types.MessageMediaDocument" in captured.err
 
 
-# --- the working forms, without developer mode ---------------------------------
+# --- the working forms --------------------------------------------------------
 
 
-def test_the_location_and_the_media_are_given_as_a_call(monkeypatch, transport, capsys):
+def test_a_location_without_a_file_reference_needs_no_developer_mode(monkeypatch, transport, capsys):
     _script(transport, b"ABCD")
 
     # Without an output path, the bytes are the answer.
@@ -273,10 +376,18 @@ def test_the_location_and_the_media_are_given_as_a_call(monkeypatch, transport, 
     assert (code, captured.err, json.loads(captured.out)) == (0, "", None)
     assert (Path.cwd() / "out.bin").read_bytes() == b"ABCD"
 
+
+def test_the_media_is_given_as_a_call_in_developer_mode_and_its_reference_reaches_the_request(
+        monkeypatch, project_root, transport, capsys):
+    _developer_mode(project_root)
+    _script(transport, b"ABCD")
+
     code, captured = _run(
         monkeypatch, capsys, "downloads", "download-media", "--message", MEDIA, "--file", "media.bin")
     assert (code, captured.err, json.loads(captured.out)) == (0, "", "media.bin")
     assert (Path.cwd() / "media.bin").read_bytes() == b"ABCD"
+    (request,) = transport.requests
+    assert request.location.file_reference == b"\x00\xff"
 
     # Without an output path, the media is saved in the current directory under its own name.
     code, captured = _run(monkeypatch, capsys, "downloads", "download-media", "--message", MEDIA)
@@ -285,11 +396,10 @@ def test_the_location_and_the_media_are_given_as_a_call(monkeypatch, transport, 
     assert saved.name.startswith("document_") and saved.suffix == ".pdf"
     assert saved.read_bytes() == b"ABCD"
 
-    assert len(transport.requests) == 4
-    assert all(isinstance(request, GetFileRequest) for request in transport.requests)
-
 
 def test_a_bot_api_file_id_is_the_other_way_to_name_the_media(monkeypatch, transport, capsys):
+    """Without developer mode. Telethon resolves the id to a document whose file
+    reference is empty bytes, which is left to it."""
     _script(transport, b"ABCD")
     document = types.Document(
         id=5, access_hash=6, file_reference=b"", date=None, mime_type="application/pdf",
@@ -318,7 +428,7 @@ def test_a_profile_photo_is_saved_under_its_name_without_an_output_path(monkeypa
 def test_the_bytes_of_a_media_or_a_photo_are_asked_for_by_the_type_bytes(
         monkeypatch, project_root, transport, capsys):
     """telethon reads the type `bytes` as "into memory"; the text `bytes` is a path."""
-    (project_root / ".telethon-cli.json").write_text('{"developer_mode": true}', encoding="utf-8")
+    _developer_mode(project_root)
     transport.entity = types.User(
         id=7, is_self=True, access_hash=8, first_name="Ann", username="ann",
         photo=types.UserProfilePhoto(photo_id=9, dc_id=None, has_video=False))
@@ -338,17 +448,14 @@ def test_a_file_reference_reaches_the_request_only_in_developer_mode(
         monkeypatch, project_root, transport, capsys):
     """A `file_reference` is bytes, which a `$call` carries in developer mode only."""
     _script(transport, b"ABCD")
-    location = json.dumps({"$call": {
-        "path": "telethon.tl.types.InputDocumentFileLocation",
-        "kwargs": {"id": 5, "access_hash": 6, "thumb_size": "",
-                   "file_reference": {"$call": {"path": "builtins.bytes.fromhex", "args": ["00ff"]}}}}})
+    location = _document_location(FROM_HEX)
 
     code, captured = _run(monkeypatch, capsys, "downloads", "download-file", "--input-location", location)
     assert (code, captured.out) == (2, "")
     assert transport.created == []
     assert "developer mode" in captured.err
 
-    (project_root / ".telethon-cli.json").write_text('{"developer_mode": true}', encoding="utf-8")
+    _developer_mode(project_root)
     code, captured = _run(monkeypatch, capsys, "downloads", "download-file", "--input-location", location)
     assert (code, captured.err, json.loads(captured.out)) == (0, "", BYTES_A_B_C_D)
     (request,) = transport.requests
