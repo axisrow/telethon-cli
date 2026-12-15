@@ -9,7 +9,13 @@ from telethon import TelegramClient
 from telethon.errors import RPCError
 from telethon.tl.functions.messages import AddChatUserRequest, ExportChatInviteRequest
 
-from .config import ENV_SESSION, load_client_config, resolve_client_config
+from .config import (
+    ENV_SESSION,
+    load_client_config,
+    mask_proxy,
+    resolve_client_config,
+    validate_proxy_spec,
+)
 from .errors import CLIError, UncertainOutcomeError
 
 try:
@@ -60,7 +66,6 @@ CHAT_WRITE_OPERATIONS = {
 NO_AUTO_CONNECT_METHODS = frozenset({
     "connect",
     "disconnect",
-    "is_connected",
     "set_proxy",
 })
 
@@ -74,6 +79,10 @@ SIGN_IN_METHODS = frozenset({
     "send_code_request",
     "qr_login",
 })
+
+# Commands that get a client the dispatcher connects but does not sign in:
+# they sign in themselves, or they answer about the connection itself.
+CONNECT_FIRST_METHODS = SIGN_IN_METHODS | frozenset({"is_connected"})
 
 
 def _validate_call(target, args, kwargs, label):
@@ -452,10 +461,30 @@ async def _write_async(namespace, operation, send):
     return result
 
 
+def _read_set_proxy(command, args, kwargs):
+    """``base set-proxy`` owns ``--proxy``: read it like the client flag of
+    every other command, as a URL, and hand telethon what ``set_proxy`` takes.
+
+    Returns the URL, or ``None`` when none was given, and the arguments to call
+    the method with.
+    """
+    if command.name != "set_proxy" or not (args or "proxy" in kwargs):
+        return None, args, kwargs
+
+    url = args[0] if args else kwargs["proxy"]
+    if not isinstance(url, str):
+        raise CLIError("--proxy must be a proxy URL, not {!r}".format(url))
+    proxy = _proxy_arg(validate_proxy_spec(url, source="--proxy"))
+    if args:
+        return url, [proxy] + list(args[1:]), kwargs
+    return url, args, dict(kwargs, proxy=proxy)
+
+
 async def _run_public_command_async(namespace, command, args, kwargs):
+    proxy_url, args, kwargs = _read_set_proxy(command, args, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
-    elif command.name in SIGN_IN_METHODS:
+    elif command.name in CONNECT_FIRST_METHODS:
         client = await _connected_client(namespace)
     else:
         client = await _authorized_client(namespace)
@@ -464,6 +493,18 @@ async def _run_public_command_async(namespace, command, args, kwargs):
         method = getattr(client, command.name)
         _validate_call(method, args, kwargs, command.dotted_path)
         result = await _maybe_await(method(*args, **kwargs))
+        if proxy_url is not None:
+            # The proxy now sits on a client that is about to be discarded, so
+            # the command tries it: it connects through it and reports whether
+            # that worked.
+            try:
+                await client.connect()
+                connected = await client.is_connected()
+            except Exception as exc:
+                raise CLIError(
+                    "Could not connect through {}: {}".format(mask_proxy(proxy_url), _describe(exc))
+                ) from exc
+            return {"proxy": mask_proxy(proxy_url), "connected": bool(connected)}
         if command.name == "qr_login" and callable(getattr(result, "wait", None)):
             # `qr_login` only draws the code; the session is signed in when
             # `wait` sees it scanned, so the command waits for that.

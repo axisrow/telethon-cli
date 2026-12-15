@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shlex
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from .errors import CLIError
 from .settings import find_project_root, load_user_config, user_config_path
@@ -73,6 +73,18 @@ def validate_proxy_spec(raw_value, source=ENV_PROXY):
     if port is None or not 1 <= port <= 65535:
         raise CLIError("{} must include a port in 1..65535: {}".format(source, raw_value))
     return raw_value
+
+
+def mask_proxy(value):
+    """The proxy URL with its password replaced by ``***``, for output."""
+    if not value:
+        return value
+    split = urlsplit(value)
+    if not split.password:
+        return value
+    host_port = split.netloc.rsplit("@", 1)[1]
+    masked_netloc = "{}:***@{}".format(split.username, host_port)
+    return urlunsplit((split.scheme, masked_netloc, split.path, split.query, split.fragment))
 
 
 _CLIENT_ARGUMENTS = (

@@ -311,12 +311,12 @@ def test_no_auto_connect_command_uses_single_client_instance(monkeypatch, tmp_pa
 
     result = runtime.run_public_command(
         _namespace(api_id=100, api_hash="hash"),
-        _command("is_connected", "telethon.client.telegrambaseclient.TelegramBaseClient.is_connected"),
+        _command("disconnect", "telethon.client.telegrambaseclient.TelegramBaseClient.disconnect"),
         [],
         {},
     )
 
-    assert result is False
+    assert result is None
     assert len(created_clients) == 1
     assert created_clients[0].connected is False
     assert created_clients[0].disconnected is True
@@ -572,3 +572,93 @@ def test_auth_qr_login_expires_as_a_cli_error(monkeypatch, tmp_path):
 
     with pytest.raises(CLIError, match="expired"):
         _auth_command("qr_login", {})
+
+
+# --- base commands (issue #16) -----------------------------------------------
+
+
+class _RecordingClient(_NoSessionClient):
+    """Writes down, in order, what is done to it."""
+
+    def __init__(self, session, api_id, api_hash):
+        super().__init__(session, api_id, api_hash)
+        self.events = []
+        self.proxy = None
+
+    async def connect(self):
+        self.events.append("connect")
+        self.connected = True
+
+    async def disconnect(self):
+        self.events.append("disconnect")
+        self.connected = False
+        self.disconnected = True
+
+    async def is_connected(self):
+        self.events.append("is_connected")
+        return self.connected
+
+    def set_proxy(self, proxy):
+        self.events.append("set_proxy")
+        self.proxy = proxy
+
+
+def _base_command(method, kwargs=None):
+    return runtime.run_public_command(
+        _namespace(api_id=100, api_hash="hash"),
+        _command(method, "telethon.client.telegrambaseclient.TelegramBaseClient." + method),
+        [],
+        dict(kwargs or {}),
+    )
+
+
+def test_base_is_connected_connects_first_and_answers_for_real(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    created = _use_clients(monkeypatch, _RecordingClient)
+
+    result = _base_command("is_connected")
+
+    assert result is True
+    # Connected for the check and not signed in: the answer is about the connection.
+    assert created[0].events == ["connect", "is_connected", "disconnect"]
+    assert created[0].sign_in_calls == []
+
+
+def test_base_set_proxy_applies_the_url_and_connects_through_it(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    created = _use_clients(monkeypatch, _RecordingClient)
+
+    result = _base_command("set_proxy", {"proxy": "socks5://user:secret@localhost:1080"})
+
+    assert result == {"proxy": "socks5://user:***@localhost:1080", "connected": True}
+    assert created[0].proxy == ("socks5", "localhost", 1080, True, "user", "secret")
+    assert created[0].events == ["set_proxy", "connect", "is_connected", "disconnect"]
+
+
+def test_base_set_proxy_refuses_what_is_not_a_url_before_any_client(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    created = _use_clients(monkeypatch, _RecordingClient)
+
+    with pytest.raises(CLIError, match="--proxy must be a proxy URL"):
+        _base_command("set_proxy", {"proxy": ["socks5", "localhost", 1080]})
+
+    with pytest.raises(CLIError, match="--proxy must include a port"):
+        _base_command("set_proxy", {"proxy": "socks5://localhost"})
+
+    assert created == []
+
+
+def test_base_set_proxy_reports_a_proxy_it_cannot_connect_through(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    class _Unreachable(_RecordingClient):
+        async def connect(self):
+            self.events.append("connect")
+            raise OSError("the proxy refused the connection")
+
+    created = _use_clients(monkeypatch, _Unreachable)
+
+    with pytest.raises(CLIError, match="Could not connect through socks5://localhost:1080: .*refused"):
+        _base_command("set_proxy", {"proxy": "socks5://localhost:1080"})
+
+    assert created[0].events == ["set_proxy", "connect", "disconnect"]

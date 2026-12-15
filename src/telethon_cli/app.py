@@ -1,12 +1,12 @@
 import argparse
 import inspect
 import sys
-from urllib.parse import urlsplit, urlunsplit
 
 from .config import (
     SECRET_USER_CONFIG_KEYS,
     USER_CONFIG_ENV_KEYS,
     add_client_arguments,
+    mask_proxy,
     resolve_client_config,
     resolve_env_file,
 )
@@ -148,15 +148,18 @@ def _handle_call(namespace):
 
 
 def _handle_registry_public(_namespace):
-    return [
-        {
+    listed = []
+    for command in discover_public_commands():
+        item = {
             "group": command.group,
             "command": command.cli_name,
             "method": command.name,
             "path": command.dotted_path,
         }
-        for command in discover_public_commands()
-    ]
+        if command.note:
+            item["note"] = command.note
+        listed.append(item)
+    return listed
 
 
 def _handle_auth_login(namespace):
@@ -215,17 +218,6 @@ def _handle_settings_developer_mode(namespace):
     return _project_settings_payload(settings)
 
 
-def _mask_proxy(value):
-    if not value:
-        return value
-    split = urlsplit(value)
-    if not split.password:
-        return value
-    host_port = split.netloc.rsplit("@", 1)[1]
-    masked_netloc = "{}:***@{}".format(split.username, host_port)
-    return urlunsplit((split.scheme, masked_netloc, split.path, split.query, split.fragment))
-
-
 def _handle_config_show(namespace):
     env_file_path = resolve_env_file(namespace)
     resolved = resolve_client_config(namespace, env_file=env_file_path)
@@ -236,7 +228,7 @@ def _handle_config_show(namespace):
         if key in SECRET_USER_CONFIG_KEYS:
             value = None if value is None else "***"
         elif key == "proxy":
-            value = _mask_proxy(value)
+            value = mask_proxy(value)
         payload[key] = {"value": value, "source": source}
 
     payload["env_file"] = str(env_file_path) if env_file_path else None
@@ -274,10 +266,13 @@ def build_parser():
         group_parser = subparsers.add_parser(group, help="{} commands".format(group))
         group_subparsers = group_parser.add_subparsers(dest="{}_command".format(group))
         for command in commands:
+            summary = command.summary or command.name
+            if command.note:
+                summary = "{} ({})".format(summary, command.note)
             command_parser = group_subparsers.add_parser(
                 command.cli_name,
-                help=command.summary or command.name,
-                description=command.summary or command.dotted_path,
+                help=summary,
+                description=summary or command.dotted_path,
             )
             # A method parameter that would collide with a client flag (e.g.
             # set_proxy's `proxy`) owns the flag, as before the client flags
