@@ -79,6 +79,21 @@ def _validate_call(target, args, kwargs, label):
         raise CLIError("Invalid arguments for {}: {}".format(label, exc)) from exc
 
 
+def _refuse_upstream_gap(method, kwargs):
+    """Refuses a method branch that needs a request the installed telethon
+    lacks, before any client exists. The check reads the installed build, so
+    it retires itself with a telethon that ships the request."""
+    if method != "edit_folder" or kwargs.get("unpack") is None:
+        return
+    if not hasattr(functions.folders, "DeleteFolderRequest"):
+        raise CLIError(
+            "`dialogs edit-folder --unpack` cannot run with the installed telethon {}: "
+            "`edit_folder` sends folders.DeleteFolderRequest, which this build lacks. "
+            "Unpack the folder from another Telegram client; `--entity` with "
+            "`--folder` is not affected.".format(telethon.__version__)
+        )
+
+
 async def _maybe_await(value):
     if inspect.isawaitable(value):
         value = await value
@@ -411,21 +426,6 @@ async def _write_async(namespace, operation, send):
         raise
     await _disconnect(client)
     return result
-
-
-def _refuse_upstream_gap(method, kwargs):
-    """Refuses a method branch that needs a request the installed telethon
-    lacks, before any client exists. The check reads the installed build, so
-    it retires itself with a telethon that ships the request."""
-    if method != "edit_folder" or kwargs.get("unpack") is None:
-        return
-    if not hasattr(functions.folders, "DeleteFolderRequest"):
-        raise CLIError(
-            "`dialogs edit-folder --unpack` cannot run with the installed telethon {}: "
-            "`edit_folder` sends folders.DeleteFolderRequest, which this build lacks. "
-            "Unpack the folder from another Telegram client; `--entity` with "
-            "`--folder` is not affected.".format(telethon.__version__)
-        )
 
 
 async def _run_public_command_async(namespace, command, args, kwargs):
