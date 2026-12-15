@@ -482,7 +482,9 @@ do what their Telethon method does in a program that stays alive. They stay,
 for the one-to-one coverage, and `--help` says so next to them.
 
 - `base is-connected` connects with the current settings and answers for real:
-  `false` means the connection could not be made.
+  `false` means the connection could not be made; the reason is printed on
+  stderr, and the exit code is `0` because `false` is the answer. A setting the
+  CLI refuses, such as an invalid `--proxy` URL, still exits with `2`.
 - `base set-proxy --proxy <url>` takes a proxy URL like the `--proxy` flag of
   the other commands, applies it and connects through it, to tell whether it
   works:
