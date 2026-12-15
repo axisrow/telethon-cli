@@ -66,6 +66,17 @@ NO_AUTO_CONNECT_METHODS = frozenset({
     "set_proxy",
 })
 
+# Commands that sign in. The dispatcher connects the client for them but does
+# not authorize it: signing in is what the command itself does, so it has to
+# reach a client that is not logged in yet.
+SIGN_IN_METHODS = frozenset({
+    "start",
+    "sign_in",
+    "sign_up",
+    "send_code_request",
+    "qr_login",
+})
+
 
 def _validate_call(target, args, kwargs, label):
     try:
@@ -255,9 +266,19 @@ def create_client(namespace, **client_options):
     return client
 
 
+async def _connected_client(namespace, **client_options):
+    """A client from ``create_client`` that is connected, and nothing more."""
+    client = create_client(namespace, **client_options)
+    try:
+        await client.connect()
+    except BaseException:
+        await _disconnect(client)
+        raise
+    return client
+
+
 async def _authorized_client(namespace, *, allow_interactive_login=True, client_options=None):
-    client = create_client(namespace, **(client_options or {}))
-    await client.connect()
+    client = await _connected_client(namespace, **(client_options or {}))
     if await client.is_user_authorized():
         return client
 
@@ -280,12 +301,32 @@ def login(namespace):
 
 
 async def _login_async(namespace):
+    bot_token = getattr(namespace, "bot_token", None)
+    if bot_token:
+        return await _bot_login(namespace, bot_token)
+
     client = await _authorized_client(namespace, allow_interactive_login=True)
     session = load_client_config(namespace).session
     try:
         return {
             "authorized": True,
             "session": session,
+        }
+    finally:
+        await client.disconnect()
+
+
+async def _bot_login(namespace, bot_token):
+    """Signs in as a bot: its token is all Telegram asks for, no phone or code."""
+    client = await _connected_client(namespace)
+    try:
+        if not await client.is_user_authorized():
+            await client.sign_in(bot_token=bot_token)
+        if not await client.is_user_authorized():
+            raise CLIError("Bot login failed")
+        return {
+            "authorized": True,
+            "session": load_client_config(namespace).session,
         }
     finally:
         await client.disconnect()
@@ -448,13 +489,29 @@ async def _write_async(namespace, operation, send):
 async def _run_public_command_async(namespace, command, args, kwargs):
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
+    elif command.name in SIGN_IN_METHODS:
+        client = await _connected_client(namespace)
     else:
         client = await _authorized_client(namespace)
 
     try:
         method = getattr(client, command.name)
         _validate_call(method, args, kwargs, command.dotted_path)
-        return await _maybe_await(method(*args, **kwargs))
+        result = await _maybe_await(method(*args, **kwargs))
+        if command.name == "qr_login" and callable(getattr(result, "wait", None)):
+            # `qr_login` only draws the code; the session is signed in when
+            # `wait` sees it scanned, so the command waits for that.
+            print(
+                "Log in by opening this link, valid until {}: {}".format(result.expires, result.url),
+                file=sys.stderr,
+            )
+            try:
+                result = await _maybe_await(result.wait())
+            except asyncio.TimeoutError as exc:
+                raise CLIError(
+                    "The login link expired before it was opened; run the command again"
+                ) from exc
+        return result
     finally:
         await client.disconnect()
 
