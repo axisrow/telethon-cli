@@ -49,17 +49,6 @@ CURATED_WRITES = (
     ("chats", export_invite),
 )
 
-# Commands whose method only makes sense in a program that stays alive. Each
-# stays a command, for the 1:1 coverage, and says here what it cannot do.
-ONE_SHOT_NOTES = {
-    "disconnect": "no effect in a single command: every command disconnects when it ends",
-    "conversation": "returns a Conversation bound to a live client, which is gone when the command ends",
-    "takeout": "returns a client for the takeout session, which is gone when the command ends",
-    "on": "registers an event handler in this process, which ends with the command",
-    "add_event_handler": "registers an event handler in this process, which ends with the command",
-    "remove_event_handler": "removes an event handler of this process, which has none",
-}
-
 
 @dataclass(frozen=True)
 class CallableRecord:
@@ -153,3 +142,15 @@ def discover_project_callables():
                                 method_name=child.name,
                             ))
     return tuple(records)
+
+
+# Commands whose method only makes sense in a program that stays alive. Each
+# stays a command, for the 1:1 coverage, and says here what it cannot do.
+ONE_SHOT_NOTES = {
+    "disconnect": "no effect in a single command: every command disconnects when it ends",
+    "conversation": "returns a Conversation bound to a live client, which is gone when the command ends",
+    "takeout": "returns a client for the takeout session, which is gone when the command ends",
+    "on": "registers an event handler in this process, which ends with the command",
+    "add_event_handler": "registers an event handler in this process, which ends with the command",
+    "remove_event_handler": "removes an event handler of this process, which has none",
+}
