@@ -313,6 +313,16 @@ The second command answers with the exported link (abridged):
   Telegram's refusal and exit code `2`. Nothing is retried, and the exit
   codes mean what they mean for the forum commands above.
 
+## Known upstream gaps
+
+- `dialogs edit-folder --unpack` does not work with Telethon 1.46.0. Its
+  `edit_folder` sends `folders.DeleteFolderRequest`, a request that build
+  lacks, so the method would fail after connecting. The CLI refuses the
+  command with exit code `2` before a client exists. Unpack the folder from
+  another Telegram client; `--entity` with `--folder` is not affected. The
+  check is made against the installed Telethon, so it goes away by itself
+  with a build that has the request.
+
 ## Schema Drift (temporary)
 
 Telethon releases lag the live Telegram TL schema. When a channel's history
