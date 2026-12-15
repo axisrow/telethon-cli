@@ -103,4 +103,5 @@ def test_help_marks_a_command_that_has_no_effect_in_a_single_run(capsys):
     with pytest.raises(SystemExit):
         app.build_parser().parse_args(["base", "disconnect", "--help"])
 
-    assert "no effect in a single command" in capsys.readouterr().out
+    # A fragment: argparse wraps the note across lines of the help page.
+    assert "nothing to disconnect" in capsys.readouterr().out

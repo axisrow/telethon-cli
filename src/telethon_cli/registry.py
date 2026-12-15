@@ -177,7 +177,7 @@ def discover_project_callables():
 # Commands whose method only makes sense in a program that stays alive. Each
 # stays a command, for the 1:1 coverage, and says here what it cannot do.
 ONE_SHOT_NOTES = {
-    "disconnect": "no effect in a single command: every command disconnects when it ends",
+    "disconnect": "nothing to disconnect in a fresh process: the session stays untouched",
     "conversation": "returns a Conversation bound to a live client, which is gone when the command ends",
     "takeout": "returns a client for the takeout session, which is gone when the command ends",
     "on": "registers an event handler in this process, which ends with the command",

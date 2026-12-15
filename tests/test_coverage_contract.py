@@ -12,6 +12,7 @@ import inspect
 import telethon
 from telethon import TelegramClient
 from telethon.client.telegrambaseclient import TelegramBaseClient
+from telethon.sessions import MemorySession
 
 from telethon_cli import registry
 from telethon_cli.app import build_parser
@@ -291,3 +292,18 @@ def test_exposed_status_names_a_real_flag_and_variable():
 
 def test_user_config_accepts_exactly_the_client_settings():
     assert set(USER_CONFIG_KEYS) == set(USER_CONFIG_ENV_KEYS)
+
+
+# --- the private names the issue 27 shutdown guard reads ---------------------
+#
+# `runtime._disconnect` skips telethon's state save for a client whose
+# message box is empty (issue #27), through two private names. A build that
+# renames them would fall back to telethon's own save — the wipe — silently;
+# this pin is what turns that red in the daily coverage job.
+
+
+def test_the_update_state_guard_names_exist_in_telethon():
+    client = TelegramClient(MemorySession(), 1, "hash")
+
+    assert callable(client._message_box.is_empty)
+    assert callable(client._save_states_and_entities)
