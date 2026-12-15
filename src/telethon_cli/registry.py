@@ -96,20 +96,28 @@ def discover_public_commands():
     The mixins come from the MRO of ``TelegramClient``, not from a list, so a
     method or mixin that a telethon upgrade adds becomes a command without a
     change here; ``tests/test_coverage_contract.py`` holds the CLI to that.
-    Where several classes define the same name, the one first in the MRO owns
-    it: that is the one ``getattr(client, name)`` reaches.
+    A name is judged by the attribute the client itself exposes, not by the
+    descriptor in the mixin's ``__dict__``: a raw ``staticmethod`` is not
+    callable on Python before 3.10 and would lose the command there (issue
+    #57). Where several classes define the same name, the one first in the
+    MRO owns it: that is the one ``getattr(client, name)`` reaches.
     """
+    client_cls = TelegramClient
     owners = {}
-    for cls in client_mixins():
+    for cls in client_mixins(client_cls):
         for name, member in cls.__dict__.items():
-            if name.startswith("_") or isinstance(member, property) or not callable(member):
+            if name.startswith("_") or isinstance(member, property):
                 continue
             owners.setdefault(name, (cls, member))
 
-    commands = [
-        _command(_group(cls), name, "{}.{}.{}".format(cls.__module__, cls.__name__, name), member)
-        for name, (cls, member) in owners.items()
-    ]
+    commands = []
+    for name, (cls, _descriptor) in owners.items():
+        member = getattr(client_cls, name)
+        if not callable(member):
+            continue
+        commands.append(
+            _command(_group(cls), name, "{}.{}.{}".format(cls.__module__, cls.__name__, name), member)
+        )
     commands.extend(
         _command(group, member.__name__, "{}.{}".format(member.__module__, member.__name__), member, write=True)
         for group, member in CURATED_WRITES
