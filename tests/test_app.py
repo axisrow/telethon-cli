@@ -1,7 +1,5 @@
 import argparse
 
-import pytest
-
 from conftest import _write_user_config
 from telethon_cli import app
 from telethon_cli.registry import CallableRecord
@@ -130,11 +128,3 @@ def test_config_show_reports_flag_and_env_file_sources(monkeypatch, project_root
 
     assert payload["session"] == {"value": "flag-session", "source": "--session"}
     assert payload["api_id"] == {"value": "100", "source": "TG_API_ID in {}".format(env_file)}
-
-
-def test_help_marks_a_command_that_has_no_effect_in_a_single_run(capsys):
-    with pytest.raises(SystemExit):
-        app.build_parser().parse_args(["base", "disconnect", "--help"])
-
-    help_text = capsys.readouterr().out
-    assert "no effect in a single command" in help_text

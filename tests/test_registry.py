@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from telethon_cli import app, registry
 from telethon_cli.registry import CallableRecord
 
@@ -95,3 +97,10 @@ def test_registry_public_shows_a_note_only_where_there_is_one(capsys):
     listed = {(item["group"], item["command"]): item for item in json.loads(capsys.readouterr().out)}
     assert listed["base", "disconnect"]["note"] == registry.ONE_SHOT_NOTES["disconnect"]
     assert "note" not in listed["base", "connect"]
+
+
+def test_help_marks_a_command_that_has_no_effect_in_a_single_run(capsys):
+    with pytest.raises(SystemExit):
+        app.build_parser().parse_args(["base", "disconnect", "--help"])
+
+    assert "no effect in a single command" in capsys.readouterr().out

@@ -75,18 +75,6 @@ def validate_proxy_spec(raw_value, source=ENV_PROXY):
     return raw_value
 
 
-def mask_proxy(value):
-    """The proxy URL with its password replaced by ``***``, for output."""
-    if not value:
-        return value
-    split = urlsplit(value)
-    if not split.password:
-        return value
-    host_port = split.netloc.rsplit("@", 1)[1]
-    masked_netloc = "{}:***@{}".format(split.username, host_port)
-    return urlunsplit((split.scheme, masked_netloc, split.path, split.query, split.fragment))
-
-
 _CLIENT_ARGUMENTS = (
     ("--api-id", {"dest": "api_id", "type": int, "help": "Telegram API ID"}),
     ("--api-hash", {"dest": "api_hash", "help": "Telegram API hash"}),
@@ -214,6 +202,18 @@ def _canonicalize_environment(values, scope):
         )
 
     return canonical
+
+
+def mask_proxy(value):
+    """The proxy URL with its password replaced by ``***``, for output."""
+    if not value:
+        return value
+    split = urlsplit(value)
+    if not split.password:
+        return value
+    host_port = split.netloc.rsplit("@", 1)[1]
+    masked_netloc = "{}:***@{}".format(split.username, host_port)
+    return urlunsplit((split.scheme, masked_netloc, split.path, split.query, split.fragment))
 
 
 def resolve_env_file(namespace):
