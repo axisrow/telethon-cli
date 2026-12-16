@@ -233,7 +233,9 @@ of a flag is read as the parameter's type says:
 `messages get-messages` reads one message unless you ask for more — the same
 default as `client.get_messages(chat)` in Python, which the flag call no
 longer loses: `--entity me` without `--limit` means `--limit 1`, for the flags
-and for `--args-json`/`--kwargs-json` alike. A `--min-id` + `--max-id` pair
+and for `--args-json`/`--kwargs-json` alike. A limit given as the second
+`--args-json` argument (`["me", 5]`, `["me", 0]`, `["me", null]`) is a given
+limit, like `--limit 5`. A `--min-id` + `--max-id` pair
 keeps Telethon's range reading, `--ids` works as before, and `iter-messages`
 without `--limit` still pages through everything.
 
@@ -276,7 +278,24 @@ refused with a message that says so, and `--help` marks the flag.
 `true or false`, or the form of an object.
 
 `--args-json` and `--kwargs-json` are not affected: they carry values that are
-already JSON.
+already JSON. Positional JSON follows the method's own order, `self` not
+counted: `--args-json '["me", 5]'` on `get-messages` is `--entity me --limit 5`.
+
+Everything a command was given — flags, `--args-json`, `--kwargs-json` and the
+`-file` forms — is checked against the method's signature before a client
+exists. A missing parameter, one given both positionally and by flag, an
+unknown `--kwargs-json` name or too many positional arguments exit with `2`,
+name the parameter, and never connect, sign in or send:
+
+```bash
+telethon-cli messages send-message --message hi
+# exit 2: Invalid arguments for telethon.client.messages.MessageMethods.send_message:
+#         missing a required argument: 'entity'
+```
+
+The send guards read the same call: an album given to `uploads send-file` in
+`--args-json` (`["me", [file, file]]`) is refused with `--buttons` or `--ttl`
+like one given by `--file`.
 
 Dangerous features are gated behind project-wide developer mode. Enable it once
 from settings and explicitly confirm the warning before using `call`,
@@ -476,6 +495,15 @@ The second command answers with the exported link (abridged):
   another Telegram client; `--entity` with `--folder` is not affected. The
   check is made against the installed Telethon, so it goes away by itself
   with a build that has the request.
+- A `types.Message` that carries media, given as `messages send-message
+  --message` (it takes a `$call`), is resent through `send_file`: Telethon
+  1.46.0 leaves `--noforwards`, `--clear-draft` and the other flags of the
+  `--file` branch out of that request, and `--attributes`, `--thumb`,
+  `--force-document`, `--supports-streaming` and `--nosound-video`, which only
+  the `--file` branch reads, go nowhere: a photo that already exists is resent
+  as a photo whatever `--force-document` says. The CLI refuses it with exit
+  code `2` before a client exists and names the flags, like the next bullet.
+  A Message without media goes to the text request and is not refused.
 - Telethon 1.46.0 accepts some `messages send-message` and `uploads send-file`
   flags but silently leaves them out of the request it sends: with `--file`,
   `send_message` forwards only part of its parameters to `send_file`, whose

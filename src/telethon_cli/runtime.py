@@ -87,16 +87,22 @@ SIGN_IN_METHODS = frozenset({
 CONNECT_FIRST_METHODS = SIGN_IN_METHODS | frozenset({"is_connected"})
 
 
+def _bind_arguments(signature, args, kwargs, label):
+    """The call bound to ``signature``: one that does not bind is a ``CLIError``
+    that says why (a missing or repeated parameter, an unknown name)."""
+    try:
+        return signature.bind(*args, **kwargs)
+    except TypeError as exc:
+        raise CLIError("Invalid arguments for {}: {}".format(label, exc)) from exc
+
+
 def _validate_call(target, args, kwargs, label):
     try:
         signature = inspect.signature(target)
     except (TypeError, ValueError):
         return
 
-    try:
-        signature.bind(*args, **kwargs)
-    except TypeError as exc:
-        raise CLIError("Invalid arguments for {}: {}".format(label, exc)) from exc
+    _bind_arguments(signature, args, kwargs, label)
 
 
 def _refuse_upstream_gap(method, kwargs):
@@ -116,9 +122,10 @@ def _refuse_upstream_gap(method, kwargs):
 
 # What telethon 1.46.0 accepts in `send_message`/`send_file` but silently
 # leaves out of the request it builds: `send_message`'s file branch forwards a
-# subset to `send_file`, `send_file` puts no `**kwargs` key into the request
-# and its album branch drops the single-file options (telethon's
-# client/messages.py and client/uploads.py). tests/test_send_guards.py holds
+# subset to `send_file` (a Message that carries media takes the same road),
+# `send_file` puts no `**kwargs` key into the request and its album branch
+# drops the single-file options (telethon's client/messages.py and
+# client/uploads.py). tests/test_send_guards.py holds
 # every row to the real methods on a scripted sender, so a telethon that
 # starts forwarding a field turns its entry red. A flag set to a value other
 # than its default, whose parameter is listed for the branch, is refused
@@ -143,6 +150,21 @@ _DROPPED_FLAGS = {
             "schedule_repeat_period", "allow_paid_stars", "suggested_post",
             "buttons", "attributes", "thumb", "nosound_video",
         )),
+        # A Message that carries media: send_message hands it to send_file with
+        # a subset of the flags, clear_draft left out too, and send_file
+        # swallows the rest. The five only the file branch reads (see `text`)
+        # go nowhere: media that already exists is resent as it is. A Message
+        # without media goes to the text request.
+        # ponytail: parse_mode and formatting_entities do not reach a Message
+        # object either way (it brings its own text and entities) and are not
+        # refused; add them when an audit asks for it.
+        "message": ("with a Message that carries media", (
+            "link_preview", "update_stickersets_order", "quick_reply_shortcut",
+            "noforwards", "invert_media", "allow_paid_floodskip",
+            "schedule_repeat_period", "allow_paid_stars", "suggested_post",
+            "clear_draft",
+            "attributes", "thumb", "force_document", "supports_streaming", "nosound_video",
+        )),
     },
     "send_file": {
         # A single file: every named parameter reaches SendMediaRequest. The
@@ -156,25 +178,31 @@ _DROPPED_FLAGS = {
 
 
 def _send_branch(bound):
-    """The branch of ``send_message``/``send_file`` the bound ``file`` picks:
-    ``text`` (no file), ``file`` (one file), ``album`` (a list of files)."""
+    """The branch of ``send_message``/``send_file`` the bound arguments pick:
+    ``text`` (no file), ``file`` (one file), ``album`` (a list of files), or
+    ``message``: a ``types.Message`` that carries media, which ``send_message``
+    hands to ``send_file`` the way it hands a file."""
     file = bound.arguments.get("file")
-    if file is None:
-        return "text"
-    return "album" if telethon.utils.is_list_like(file) else "file"
+    if file is not None:
+        return "album" if telethon.utils.is_list_like(file) else "file"
+    message = bound.arguments.get("message")
+    if (isinstance(message, types.Message) and message.media
+            and not isinstance(message.media, types.MessageMediaWebPage)):
+        return "message"
+    return "text"
 
 
 def _refuse_dropped_flags(command, args, kwargs):
     """Before a client exists: refuses a flag the installed telethon accepts
     but silently leaves out of the request it sends (``_DROPPED_FLAGS``), and
-    a ``--kwargs-json`` key the method only swallows as ``**kwargs``."""
+    a ``--kwargs-json`` key the method only swallows as ``**kwargs``. The
+    arguments are already bound to the signature the method is called with
+    (``run_public_command``), so a positional ``file`` picks the branch like
+    ``--file`` does."""
     signature = getattr(command, "signature", None)
     if signature is None:
         return
-    try:
-        bound = signature.bind_partial(*args, **kwargs)
-    except TypeError:
-        return  # a binding error: _validate_call reports it itself
+    bound = signature.bind_partial(*args, **kwargs)
 
     # telethon methods that take ``**kwargs`` (send_file) change nothing for a
     # key the signature does not name.
@@ -640,7 +668,6 @@ async def _run_public_command_async(namespace, command, args, kwargs):
 
     try:
         method = getattr(client, command.name)
-        _validate_call(method, args, kwargs, command.dotted_path)
         if command.name == "disconnect" and not client.is_connected():
             # Nothing was ever connected in this process: running telethon's
             # disconnect would only record an empty update state over the
@@ -686,17 +713,15 @@ def _default_get_messages_limit(command, args, kwargs):
     argument by name, so the substitution never fired and ``--entity`` without
     ``--limit`` paged through the whole chat. The same safe default applies to
     flags and JSON; ``--limit`` wins whenever it was given — 0, a number, or
-    an explicit ``null`` (= None: read everything) — and ``iter-messages``
-    keeps its own semantics."""
+    an explicit ``null`` (= None: read everything) — as a flag, as the
+    positional ``--args-json`` limit or as a ``--kwargs-json`` key, and
+    ``iter-messages`` keeps its own semantics."""
     if command.name != "get_messages":
         return
     signature = getattr(command, "signature", None)
     if signature is None:
         return
-    try:
-        bound = signature.bind_partial(*args, **kwargs)
-    except TypeError:
-        return  # a binding error: _validate_call reports it itself
+    bound = signature.bind_partial(*args, **kwargs)
     if "limit" in bound.arguments:
         return
     ranged = "min_id" in bound.arguments and "max_id" in bound.arguments
@@ -831,8 +856,13 @@ def _refuse_unusable_download_arguments(command, args, kwargs):
 
 
 def run_public_command(namespace, command, args, kwargs):
-    # Before a client exists: a branch telethon cannot run must not connect,
-    # and a flag it would silently drop must not send.
+    # Before a client exists: a call the method cannot take, a branch telethon
+    # cannot run, and a flag it would silently drop must neither connect nor
+    # send. The binding comes first (issue #52), so the guards below read a
+    # call that is known to bind, whether it came from flags or from JSON.
+    signature = getattr(command, "signature", None)
+    if signature is not None:
+        _bind_arguments(signature, args, kwargs, command.dotted_path)
     _refuse_upstream_gap(command.name, kwargs)
     _refuse_dropped_flags(command, args, kwargs)
     _default_get_messages_limit(command, args, kwargs)
