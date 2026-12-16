@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import getpass
 import inspect
+import os
+import re
 from pathlib import Path
 import sys
 from urllib.parse import unquote, urlsplit
@@ -171,58 +173,87 @@ def _refuse_upstream_gap(method, kwargs):
 
 
 # What telethon 1.46.0 accepts in `send_message`/`send_file` but silently
-# leaves out of the request it builds: `send_message`'s file branch forwards a
-# subset to `send_file` (a Message that carries media takes the same road),
-# `send_file` puts no `**kwargs` key into the request and its album branch
-# drops the single-file options (telethon's client/messages.py and
-# client/uploads.py). tests/test_send_guards.py holds
-# every row to the real methods on a scripted sender, so a telethon that
+# leaves out of the request it builds (telethon's client/messages.py and
+# client/uploads.py). tests/test_send_guards.py and tests/test_dropped_flags_rest.py
+# hold every row to the real methods on a scripted sender, so a telethon that
 # starts forwarding a field turns its entry red. A flag set to a value other
-# than its default, whose parameter is listed for the branch, is refused
-# before a client exists: sending while silently dropping `--noforwards`
-# would promise protection that was never requested.
+# than its default, whose parameter is listed for the row of the call
+# (`_row_of`), is refused before a client exists: sending while silently
+# dropping `--noforwards` would promise protection that was never requested.
+#
+# The sets are named by what leaves the flags out.
+
+# `send_file` takes these and builds no field for them: its `**kwargs` swallows them.
+_SWALLOWED_BY_SEND_FILE = (
+    "link_preview", "update_stickersets_order", "quick_reply_shortcut",
+    "noforwards", "invert_media", "allow_paid_floodskip",
+    "schedule_repeat_period", "allow_paid_stars", "suggested_post",
+)
+# `send_message` reads these in its file branch only.
+_READ_IN_THE_FILE_BRANCH = (
+    "attributes", "thumb", "force_document", "supports_streaming", "nosound_video",
+)
+# Only a file uploaded in this call takes these. An http URL, a Bot API file id
+# and a media object that is already on Telegram go into the request as they
+# are; `force_document` still tells an image URL from a document.
+_OF_AN_UPLOADED_FILE = (
+    "mime_type", "file_size", "attributes", "thumb", "voice_note", "video_note",
+    "supports_streaming", "nosound_video", "progress_callback",
+)
+# The album branch of `send_file` forwards none of the single-file options.
+_NOT_IN_AN_ALBUM = (
+    "mime_type", "file_size", "attributes", "thumb", "allow_cache", "voice_note",
+    "video_note", "buttons", "ttl", "nosound_video",
+)
+# `send_message` hands these to `send_file`, which drops them for an album.
+_ALBUM_OF_SEND_MESSAGE = ("buttons", "attributes", "thumb", "nosound_video")
+# A Message object brings its own text and entities.
+_OF_A_MESSAGE_OBJECT = ("parse_mode", "formatting_entities")
+
+_WITHOUT_A_FILE = ("invert_media", "quick_reply_shortcut") + _READ_IN_THE_FILE_BRANCH
+
 _DROPPED_FLAGS = {
     "send_message": {
-        "text": ("without a file", (
-            "invert_media", "quick_reply_shortcut",
-            # Only the file branch reads these; the text request ignores them.
-            "attributes", "thumb", "force_document", "supports_streaming",
-            "nosound_video",
-        )),
-        "file": ("with a file", (
-            "link_preview", "update_stickersets_order", "quick_reply_shortcut",
-            "noforwards", "invert_media", "allow_paid_floodskip",
-            "schedule_repeat_period", "allow_paid_stars", "suggested_post",
-        )),
-        "album": ("with an album (a list of files)", (
-            "link_preview", "update_stickersets_order", "quick_reply_shortcut",
-            "noforwards", "invert_media", "allow_paid_floodskip",
-            "schedule_repeat_period", "allow_paid_stars", "suggested_post",
-            "buttons", "attributes", "thumb", "nosound_video",
-        )),
-        # A Message that carries media: send_message hands it to send_file with
-        # a subset of the flags, clear_draft left out too, and send_file
-        # swallows the rest. The five only the file branch reads (see `text`)
-        # go nowhere: media that already exists is resent as it is. A Message
-        # without media goes to the text request.
-        # ponytail: parse_mode and formatting_entities do not reach a Message
-        # object either way (it brings its own text and entities) and are not
-        # refused; add them when an audit asks for it.
-        "message": ("with a Message that carries media", (
-            "link_preview", "update_stickersets_order", "quick_reply_shortcut",
-            "noforwards", "invert_media", "allow_paid_floodskip",
-            "schedule_repeat_period", "allow_paid_stars", "suggested_post",
-            "clear_draft",
-            "attributes", "thumb", "force_document", "supports_streaming", "nosound_video",
-        )),
+        "text": ("without a file", _WITHOUT_A_FILE),
+        # Sent through `send_file` with a subset of the flags.
+        "message": (
+            "with a Message that carries media",
+            _SWALLOWED_BY_SEND_FILE + ("clear_draft",) + _READ_IN_THE_FILE_BRANCH
+            + _OF_A_MESSAGE_OBJECT),
+        "message-text": ("with a Message object as the message",
+                         _WITHOUT_A_FILE + _OF_A_MESSAGE_OBJECT),
+        "message-webpage": ("with a Message that carries a web page",
+                            _WITHOUT_A_FILE + _OF_A_MESSAGE_OBJECT + ("link_preview",)),
+        # A single file uploaded in this call is the branch with no row.
+        "file-url": (
+            "with a file that is an http URL",
+            _SWALLOWED_BY_SEND_FILE + ("attributes", "thumb", "supports_streaming", "nosound_video")),
+        "file-existing": (
+            "with a file that is already on Telegram (a Bot API file id or a media object)",
+            _SWALLOWED_BY_SEND_FILE + _READ_IN_THE_FILE_BRANCH),
+        "album": ("with an album (a list of files)", _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE),
+        "album-not-uploaded": (
+            "with an album (a list of files) in which nothing is uploaded",
+            _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE + ("supports_streaming",)),
+        "album-existing": (
+            "with an album (a list of files) of files that are already on Telegram",
+            _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE
+            + ("supports_streaming", "force_document")),
     },
     "send_file": {
-        # A single file: every named parameter reaches SendMediaRequest. The
-        # `**kwargs` keys below are handled for every command.
-        "album": ("with an album (a list of files)", (
-            "mime_type", "file_size", "attributes", "thumb", "allow_cache",
-            "voice_note", "video_note", "buttons", "ttl", "nosound_video",
-        )),
+        # A single file uploaded in this call is the branch with no row: every
+        # named parameter of it reaches the request.
+        "file-url": ("with a file that is an http URL", _OF_AN_UPLOADED_FILE),
+        "file-existing": (
+            "with a file that is already on Telegram (a Bot API file id or a media object)",
+            _OF_AN_UPLOADED_FILE + ("force_document",)),
+        "album": ("with an album (a list of files)", _NOT_IN_AN_ALBUM),
+        "album-not-uploaded": (
+            "with an album (a list of files) in which nothing is uploaded",
+            _NOT_IN_AN_ALBUM + ("supports_streaming", "progress_callback")),
+        "album-existing": (
+            "with an album (a list of files) of files that are already on Telegram",
+            _NOT_IN_AN_ALBUM + ("supports_streaming", "progress_callback", "force_document")),
     },
 }
 
@@ -230,16 +261,54 @@ _DROPPED_FLAGS = {
 def _send_branch(bound):
     """The branch of ``send_message``/``send_file`` the bound arguments pick:
     ``text`` (no file), ``file`` (one file), ``album`` (a list of files), or
-    ``message``: a ``types.Message`` that carries media, which ``send_message``
-    hands to ``send_file`` the way it hands a file."""
+    ``message``: a ``types.Message`` object as the message, which is sent with
+    its own text and entities."""
     file = bound.arguments.get("file")
     if file is not None:
         return "album" if telethon.utils.is_list_like(file) else "file"
-    message = bound.arguments.get("message")
-    if (isinstance(message, types.Message) and message.media
-            and not isinstance(message.media, types.MessageMediaWebPage)):
-        return "message"
-    return "text"
+    return "message" if isinstance(bound.arguments.get("message"), types.Message) else "text"
+
+
+def _file_kind(file):
+    """How ``send_file`` sends ``file``, read as its ``_file_to_media`` reads
+    it: ``upload`` (from this machine), ``url`` (an http URL Telegram fetches),
+    or ``existing`` (a Bot API file id, or a media object that is already on
+    Telegram, which goes into the request as it is). A name that is none of
+    these is no file to telethon either: it refuses it itself, so it reads as
+    an upload, of which nothing is dropped."""
+    if isinstance(file, Path):
+        file = str(file.absolute())
+    if (not isinstance(file, (str, bytes, types.InputFile, types.InputFileBig))
+            and not hasattr(file, "read")):
+        return "existing"
+    if not isinstance(file, str) or os.path.isfile(file):
+        return "upload"
+    if re.match("https?://", file):
+        return "url"
+    return "existing" if telethon.utils.resolve_bot_file_id(file) else "upload"
+
+
+def _row_of(bound):
+    """The row of ``_DROPPED_FLAGS`` for the call ``bound`` describes, finer
+    than ``_send_branch``: a file or an album by how each of its files reaches
+    Telegram (nothing uploaded here: ``-not-uploaded`` for an album, ``-url``
+    for one file; all of them already on Telegram: ``-existing``), a Message
+    by what it carries."""
+    branch = _send_branch(bound)
+    if branch in ("file", "album"):
+        file = bound.arguments["file"]
+        kinds = {_file_kind(item) for item in (file if branch == "album" else [file])}
+        if "upload" in kinds:
+            return branch
+        if kinds == {"existing"}:
+            return branch + "-existing"
+        return branch + ("-not-uploaded" if branch == "album" else "-url")
+    if branch == "message":
+        media = bound.arguments["message"].media
+        if not media:
+            return "message-text"
+        return "message-webpage" if isinstance(media, types.MessageMediaWebPage) else "message"
+    return branch
 
 
 def _refuse_dropped_flags(command, args, kwargs):
@@ -266,7 +335,7 @@ def _refuse_dropped_flags(command, args, kwargs):
     branches = _DROPPED_FLAGS.get(command.name)
     if branches is None:
         return
-    branch = _send_branch(bound)
+    branch = _row_of(bound)
     if branch not in branches:
         return  # a branch where every named parameter reaches the request
     label, names = branches[branch]
