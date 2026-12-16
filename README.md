@@ -828,7 +828,9 @@ Every command connects, runs and disconnects. A few commands therefore cannot
 do what their Telethon method does in a program that stays alive. They stay,
 for the one-to-one coverage, and `--help` says so next to them. Some of them
 are refused, with the same reason, before a client exists; others run and
-answer what one run can answer.
+answer what one run can answer. As for every command, a call that lacks a
+required parameter is refused for that first (see "Flag values"); what follows
+is for a call that binds.
 
 - `base is-connected` connects with the current settings and answers for real:
   `false` means the connection could not be made; the reason is printed on

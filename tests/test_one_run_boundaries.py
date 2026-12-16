@@ -28,17 +28,35 @@ DROP_AFTER = 0.05  # seconds the stand-in connection survives the wait
 _NAMESPACE = argparse.Namespace(api_id=100, api_hash="hash", session=None, password=None, env_file=None)
 README = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
-# The commands refused before a client exists, with the reason they give.
+def _handler(_event):
+    """What a program that stays alive would register."""
+
+
+# The commands refused before a client exists, with what a complete call of
+# each is given (a call binds first, issue #52) and the reason it gets.
 REFUSED = (
-    ("dialogs", "conversation", (), "a Conversation waits for the replies of a program that stays alive"),
-    ("account", "takeout", ("--contacts", "true", "--max-file-size", "1048576"),
+    ("dialogs", "conversation", {"entity": "me"},
+     "a Conversation waits for the replies of a program that stays alive"),
+    ("account", "takeout", {"contacts": True, "max_file_size": 1048576},
      "a takeout export runs inside a `with` block of a program that stays alive"),
-    ("updates", "on", (), "returns a decorator that would register a handler in this process"),
-    ("updates", "add-event-handler", (), "would register a handler in this process"),
-    ("updates", "remove-event-handler", (), "this process has no handler to remove"),
-    ("updates", "set-receive-updates", ("--receive-updates", "false"),
-     "would switch updates for the client of this run only"),
-    ("updates", "catch-up", (), "fetches the missed updates for the handlers of this process, which has none"),
+    ("updates", "on", {"event": events.NewMessage()},
+     "returns a decorator that would register a handler in this process, which ends with the command"),
+    ("updates", "add-event-handler", {"callback": _handler},
+     "would register a handler in this process, which ends with the command"),
+    ("updates", "remove-event-handler", {"callback": _handler},
+     "this process has no handler to remove"),
+    ("updates", "set-receive-updates", {"receive_updates": False},
+     "would switch updates for the client of this run only, which ends with the command"),
+    ("updates", "catch-up", {},
+     "fetches the missed updates for the handlers of this process, which has none"),
+)
+# The same through the CLI, for the commands whose call flags can carry: an
+# event builder and a callback come only from `$ref` in developer mode.
+REFUSED_BY_FLAGS = (
+    ("dialogs", "conversation", ("--entity", "me")),
+    ("account", "takeout", ("--contacts", "true", "--max-file-size", "1048576")),
+    ("updates", "set-receive-updates", ("--receive-updates", "false")),
+    ("updates", "catch-up", ()),
 )
 
 
@@ -95,13 +113,44 @@ def _use_clients(monkeypatch, tmp_path, client_class):
 
 
 @pytest.mark.parametrize(
-    "group, command, flags, reason", REFUSED, ids=[command for _g, command, _f, _r in REFUSED])
+    "group, command, given, reason", REFUSED, ids=[command for _g, command, _a, _r in REFUSED])
 def test_a_command_that_needs_a_living_program_is_refused_before_a_client(
-        transport, capsys, group, command, flags, reason):
+        transport, group, command, given, reason):
+    """A complete call of it, on the registry's own command."""
+    with pytest.raises(CLIError) as refused:
+        runtime.run_public_command(
+            _NAMESPACE, _registry_command(command.replace("-", "_")), [], given)
+
+    assert str(refused.value) == (
+        "`{} {}` cannot run in a process that runs one command and exits: {}. "
+        "Nothing was sent.".format(group, command, reason))
+    # Refused before a client exists: nothing connected, nothing was asked.
+    assert transport.created == []
+    assert transport.requests == []
+
+
+@pytest.mark.parametrize("group, command, flags", REFUSED_BY_FLAGS, ids=[
+    command for _g, command, _f in REFUSED_BY_FLAGS])
+def test_the_same_refusal_through_the_cli(transport, capsys, group, command, flags):
     err = _refused(transport, capsys, group, command, *flags)
 
     assert "`{} {}` cannot run in a process that runs one command and exits: {}".format(
-        group, command, reason) in err
+        group, command, dict(
+            (name, reason) for _g, name, _a, reason in REFUSED)[command]) in err
+
+
+def test_a_refused_command_without_its_parameters_is_refused_for_that_first(transport, capsys):
+    """A call binds before anything else, as for every command (issue #52):
+    `updates on` with no event is a call that does not bind, and that is the
+    answer, before the command's own refusal. Nothing connects either way."""
+    code = app.main(["updates", "on", *CLIENT_FLAGS, "--output", "json"])
+    captured = capsys.readouterr()
+
+    assert (code, captured.out) == (2, "")
+    assert captured.err == (
+        "Invalid arguments for telethon.client.updates.UpdateMethods.on: "
+        "missing a required argument: 'event'\n")
+    assert (transport.created, transport.requests) == ([], [])
 
 
 def test_the_notes_that_say_refused_are_exactly_the_refusals_above():
@@ -253,13 +302,14 @@ def test_action_cancel_is_the_one_action_that_runs_and_sends_the_cancel_request(
 
 
 @pytest.mark.parametrize("flags", [
-    ("--action", "typing"),
-    ("--action", "record-voice"),
-    ("--action", '{"$call": {"path": "telethon.tl.types.SendMessageTypingAction"}}'),
+    ("--entity", "peer", "--action", "typing"),
+    ("--entity", "peer", "--action", "record-voice"),
+    ("--entity", "peer", "--action", '{"$call": {"path": "telethon.tl.types.SendMessageTypingAction"}}'),
+    # Positionally the entity comes in the same JSON: flags and JSON are one call (issue #52).
     ("--args-json", '["peer", "typing"]'),
 ], ids=["word", "alias", "object", "positional"])
 def test_any_other_action_is_refused_with_nothing_sent(transport, capsys, flags):
-    err = _refused(transport, capsys, "chats", "action", "--entity", "peer", *flags)
+    err = _refused(transport, capsys, "chats", "action", *flags)
 
     assert "`chats action` cannot show the action" in err
     assert "`--action cancel` is the one action that runs" in err
@@ -498,6 +548,8 @@ def test_readme_tells_the_boundary_each_command_enforces():
                  "`account end-takeout`", "has no takeout session to finish"):
         assert name in one_run, name
     assert "exit code `2`" in one_run
+    # The call check of every command comes first (issue #52).
+    assert "a call that lacks a required parameter is refused for that first" in one_run
 
 
 def test_readme_promises_no_single_dispatch_for_a_reflected_command():
