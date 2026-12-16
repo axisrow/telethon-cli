@@ -313,6 +313,10 @@ FLAG_HINTS = {
             "is saved in the current directory under the profile's name" + _BYTES_INSTEAD),
     },
 }
+# A parameter telethon annotates other than its documentation says, read as
+# documented: `takeout`'s `max_file_size` is a size in bytes in the docstring
+# and in the request, and `bool` in the signature (issue #48).
+ANNOTATION_CORRECTIONS = {"max_file_size": int}
 
 
 def flag_hint(parameter, annotation, method=None):
@@ -327,7 +331,7 @@ def flag_hint(parameter, annotation, method=None):
         return OBJECT_BUILDERS[parameter][0]
     if parameter in NOT_FROM_A_FLAG:
         return "{}: only through $ref or $call in developer mode".format(NOT_FROM_A_FLAG[parameter])
-    allowed = scalar_types(annotation)
+    allowed = scalar_types(ANNOTATION_CORRECTIONS.get(parameter, annotation))
     if allowed is None:
         carries = None
     elif bool in allowed:
@@ -425,7 +429,7 @@ def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
     """
     parameter = flag[len("--"):].replace("-", "_")
     builder = OBJECT_BUILDERS.get(parameter, (None, None))[1]
-    allowed = scalar_types(annotation)
+    allowed = scalar_types(ANNOTATION_CORRECTIONS.get(parameter, annotation))
     try:
         decoded = json.loads(value)
     except ValueError:
@@ -472,20 +476,66 @@ def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
     raise CLIError("{} must be {}, not {!r}".format(flag, _describe_types(allowed), value))
 
 
-def _serialize_iterable(value):
+def _public_attributes(value):
+    """The public attributes of ``value``: what Telethon attaches to a result
+    besides the list or the dictionary it gives of itself (``TotalList.total``,
+    the cursor of ``InlineResults``, a user's ``participant``)."""
+    return {
+        name: item
+        for name, item in getattr(value, "__dict__", {}).items()
+        if not name.startswith("_")
+    }
+
+
+def _public_properties(value):
+    """The public properties of ``value``'s classes, read. One that raises
+    without what a living program would provide says nothing here."""
+    properties = {}
+    for cls in reversed(type(value).__mro__):
+        for name, member in vars(cls).items():
+            if isinstance(member, property) and not name.startswith("_"):
+                properties[name] = member
+
+    fields = {}
+    for name in properties:
+        try:
+            fields[name] = getattr(value, name)
+        except Exception:
+            pass
+    return fields
+
+
+def _with_attached(value, rendered, full):
+    """``rendered``, the dictionary an object gives of itself, with what else
+    it carries: its public attributes, where the dictionary has no such key
+    and the attribute is set. (A TL field a dictionary leaves out because it
+    is `None` is not something carried; it stays out.)"""
+    if not (full and isinstance(rendered, dict)):
+        return rendered
+    for name, item in _public_attributes(value).items():
+        if item is not None:
+            rendered.setdefault(name, serialize_result(item, full))
+    return rendered
+
+
+def _serialize_iterable(value, full):
     if isinstance(value, dict):
-        return {str(key): serialize_result(item) for key, item in value.items()}
+        return {str(key): serialize_result(item, full) for key, item in value.items()}
 
     if isinstance(value, (list, tuple, set)):
-        return [serialize_result(item) for item in value]
+        items = [serialize_result(item, full) for item in value]
+        # A list Telethon attached something to: a page with its `total`, the
+        # inline results with their cursor. The items, then what it carries.
+        attached = _public_attributes(value) if full and type(value) is not list else {}
+        return {**serialize_result(attached, full), "items": items} if attached else items
 
     return None
 
 
-def _serialize_instance(value):
+def _serialize_instance(value, full):
     to_dict = getattr(value, "to_dict", None)
     if callable(to_dict):
-        return serialize_result(to_dict())
+        return _with_attached(value, serialize_result(to_dict(), full), full)
 
     if callable(value):
         module = getattr(value, "__module__", None) or type(value).__module__
@@ -493,17 +543,31 @@ def _serialize_instance(value):
         return {"__callable__": "{}.{}".format(module, qualname)}
 
     if hasattr(value, "__dict__"):
+        attributes = serialize_result(vars(value), full)
+        if full:
+            # An object with no dictionary of its own is told by its public
+            # self: the computed permissions of `get-permissions`, for one.
+            for name, item in _public_properties(value).items():
+                attributes.setdefault(name, serialize_result(item, full))
         return {
             "__class__": "{}.{}".format(type(value).__module__, type(value).__qualname__),
-            "attributes": serialize_result(vars(value)),
+            "attributes": attributes,
         }
 
     return str(value)
 
 
-def serialize_result(value):
+def serialize_result(value, full=False):
+    """The JSON-compatible form of ``value``. ``full`` adds what Telethon
+    carries outside the list or the dictionary a result gives of itself
+    (issue #46): a list Telethon attached something to becomes
+    ``{"items": [...], "total": 42}`` — the total Telethon reported, ``null``
+    when it reported none, never the length of the list — and an object gets
+    the public attributes and properties its own dictionary lacks. A client
+    among them stays the ``__callable__`` marker it is without ``full``; its
+    internals are never rendered."""
     if dataclasses.is_dataclass(value):
-        return serialize_result(dataclasses.asdict(value))
+        return serialize_result(dataclasses.asdict(value), full)
 
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
@@ -517,19 +581,28 @@ def serialize_result(value):
         return str(value)
 
     if TLObject and isinstance(value, TLObject):
-        return serialize_result(value.to_dict())
+        return _with_attached(value, serialize_result(value.to_dict(), full), full)
 
-    iterable = _serialize_iterable(value)
+    iterable = _serialize_iterable(value, full)
     if iterable is not None:
         return iterable
 
-    return _serialize_instance(value)
+    return _serialize_instance(value, full)
+
+
+def json_line(value):
+    """``value`` as one line of JSON (``--output jsonl``)."""
+    return json.dumps(serialize_result(value), ensure_ascii=False)
 
 
 def render_output(value, output_format):
-    rendered = serialize_result(value)
-    if output_format == "json":
+    if output_format == "jsonl":
+        # One JSON document per line: each item of a list on its own.
+        if isinstance(value, (list, tuple)):
+            return "\n".join(json_line(item) for item in value)
+        return json_line(value)
+
+    rendered = serialize_result(value, full=output_format == "full")
+    if output_format == "json" or not isinstance(rendered, str):
         return json.dumps(rendered, indent=2, sort_keys=True, ensure_ascii=False)
-    if isinstance(rendered, str):
-        return rendered
-    return json.dumps(rendered, indent=2, sort_keys=True, ensure_ascii=False)
+    return rendered
