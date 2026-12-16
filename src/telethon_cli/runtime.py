@@ -273,11 +273,13 @@ def _file_kind(file, force_document=False):
 
 def _is_video_mime(file, given):
     """Whether ``send_file`` sends an uploaded document with ``nosound_video``:
-    under a video mime type, the one it was given, else the one guessed from
-    the file's name, as ``get_attributes`` reads it."""
+    under a mime type whose type is ``video``, the one it was given (an empty
+    one stays empty and is not guessed from the name again), else the one
+    guessed from the file's name. Two lines of telethon's, ``get_attributes``
+    and ``_file_to_media``, read as they are."""
     name = file if isinstance(file, str) else getattr(file, "name", "unnamed")
-    guessed = given or mimetypes.guess_type(name)[0]
-    return bool(guessed) and guessed.startswith("video/")
+    mime = mimetypes.guess_type(name)[0] if given is None else given
+    return bool(mime) and mime.split("/")[0] == "video"
 
 
 def _dropped_of_files(command, bound):
@@ -299,7 +301,7 @@ def _dropped_of_files(command, bound):
     if not album:
         (kind,) = kinds
         if kind in ("photo", "video", "document"):
-            unread = set(_OF_AN_UPLOADED_PHOTO) if kind == "photo" else set()
+            unread: set = set(_OF_AN_UPLOADED_PHOTO) if kind == "photo" else set()
             if kind != "video":
                 unread |= {"video_note", "supports_streaming"}
             if not _is_video_mime(file, bound.arguments.get("mime_type")):
@@ -313,7 +315,7 @@ def _dropped_of_files(command, bound):
             else:
                 label = "with a file uploaded in this call that is no video"
         else:
-            unread = set(_OF_A_FILE_NOT_UPLOADED)
+            unread: set = set(_OF_A_FILE_NOT_UPLOADED)
             if kind == "existing":
                 unread.add("force_document")
                 label = "with a file that is already on Telegram (a Bot API file id or a media object)"
@@ -324,8 +326,8 @@ def _dropped_of_files(command, bound):
         return label, set(_SWALLOWED_BY_SEND_FILE) | (unread & set(_READ_IN_THE_FILE_BRANCH))
 
     uploaded = any(kind in ("photo", "video", "document") for kind in kinds)
-    names = set(_NOT_IN_AN_ALBUM if command.name == "send_file"
-                else _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE)
+    names: set = set(_NOT_IN_AN_ALBUM if command.name == "send_file"
+                     else _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE)
     label = "with an album (a list of files)"
     if not uploaded:
         label = "with an album (a list of files) in which nothing is uploaded"

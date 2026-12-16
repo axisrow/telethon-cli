@@ -267,9 +267,10 @@ def test_an_uploaded_photo_goes_out_as_the_photo_alone(offline, tmp_path):
 def test_an_uploaded_document_takes_the_video_options_only_as_a_video(offline, tmp_path):
     """`voice_note` reaches any document; the video options reach a video by
     its name that is not forced into a document; `nosound_video` reaches a
-    video mime type only."""
+    mime type whose type is video: the one given, an empty one included, else
+    the one guessed from the file's name."""
     client = _client(offline)
-    offline.answers = [True, _sent()] * 4
+    offline.answers = [True, _sent()] * 6
     audio = _local(tmp_path, "a.mp3")
     video = _local(tmp_path, "a.mp4")
 
@@ -278,14 +279,20 @@ def test_an_uploaded_document_takes_the_video_options_only_as_a_video(offline, t
     asyncio.run(client.send_file("me", video, supports_streaming=True, nosound_video=True))
     asyncio.run(client.send_file("me", video, supports_streaming=True, force_document=True))
     asyncio.run(client.send_file("me", video, nosound_video=True, mime_type="application/octet-stream"))
+    asyncio.run(client.send_file("me", video, nosound_video=True, mime_type=""))
+    asyncio.run(client.send_file("me", video, nosound_video=True, mime_type="video"))
 
-    audio, video, forced, other_mime = [
+    audio, video, forced, other_mime, empty_mime, bare_type = [
         request for request in offline.requests if isinstance(request, SendMediaRequest)]
     assert _attributes(audio) == {types.DocumentAttributeFilename, types.DocumentAttributeAudio}
     assert audio.media.nosound_video is None
     assert types.DocumentAttributeVideo in _attributes(video) and video.media.nosound_video is True
     assert types.DocumentAttributeVideo not in _attributes(forced)
     assert other_mime.media.nosound_video is None
+    # A mime type given as an empty string is not guessed from the name again.
+    assert (empty_mime.media.mime_type, empty_mime.media.nosound_video) == ("application/octet-stream", None)
+    # What telethon reads is the type before the slash.
+    assert (bare_type.media.mime_type, bare_type.media.nosound_video) == ("video", True)
 
 
 def test_an_album_of_photos_takes_no_supports_streaming(offline, tmp_path):
@@ -421,12 +428,14 @@ def test_every_option_of_an_upload_is_refused_for_a_file_that_is_not_uploaded(of
     ("a.mp3", ("--video-note", "true", "--nosound-video", "true"), ("--video-note", "--nosound-video")),
     ("a.mp4", ("--force-document", "true", "--supports-streaming", "true"), ("--supports-streaming",)),
     ("a.mp4", ("--mime-type", "application/octet-stream", "--nosound-video", "true"), ("--nosound-video",)),
+    ("a.mp4", ("--mime-type", "", "--nosound-video", "true"), ("--nosound-video",)),
 ], ids=["photo-thumb", "photo-voice-note", "audio-streaming", "audio-video-note",
-        "video-as-document", "video-under-another-mime-type"])
+        "video-as-document", "video-under-another-mime-type", "video-under-an-empty-mime-type"])
 def test_what_an_uploaded_file_does_not_read_is_refused(offline, capsys, tmp_path, name, flags, refused):
     """A photo takes no option but its size and progress; a document takes the
     video options only as a video that is not forced into a document, and
-    `nosound_video` only under a video mime type."""
+    `nosound_video` only under a mime type whose type is video: a mime type
+    given as an empty string is not guessed from the name again."""
     offline.answers = [_sent()]
 
     _refused(offline, capsys, "send_file", "--file", _local(tmp_path, name), flags, refused)
@@ -492,6 +501,21 @@ def test_an_uploaded_video_takes_the_video_options(offline, capsys, tmp_path):
     assert any(isinstance(attribute, types.DocumentAttributeVideo) and attribute.supports_streaming
                for attribute in request.media.attributes)
     assert request.media.nosound_video is True
+
+
+def test_a_bare_video_mime_type_still_takes_nosound_video(offline, capsys, tmp_path):
+    """Telethon reads the type before the slash: `video` is a video mime type
+    to it, so the flag is honoured and not refused."""
+    offline.input_peers = {"me": types.InputPeerSelf()}
+    offline.answers = [True, _sent()]
+
+    code, captured = _run(
+        capsys, "send_file", "--entity", "me", "--file", _local(tmp_path, "a.mp4"),
+        "--mime-type", "video", "--nosound-video", "true")
+
+    assert (code, captured.err) == (0, ""), captured.err
+    request = offline.requests[-1]
+    assert (request.media.mime_type, request.media.nosound_video) == ("video", True)
 
 
 def test_an_album_of_photos_with_no_video_option_is_not_refused(offline, capsys, tmp_path):
