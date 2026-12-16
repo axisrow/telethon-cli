@@ -9,6 +9,7 @@ from pathlib import Path
 from telethon import TelegramClient
 
 from .chats import add_member, export_invite
+from .runtime import edit_folder_unpack_refused_upstream, sign_up_refused_upstream
 
 
 # A group is named after the telethon.client module of its mixin, except where
@@ -22,6 +23,7 @@ class PublicCommand:
     name: str
     cli_name: str
     dotted_path: str
+    # The signature the command is called with: the method's, without `self`.
     signature: inspect.Signature
     summary: str
     # A hand-written write (``CURATED_WRITES``): ``app`` runs it through
@@ -75,17 +77,48 @@ def _group(cls):
     return GROUP_RENAMES.get(module_name, module_name)
 
 
+def _called_signature(member):
+    """``member``'s signature as the command calls it. A method of the client
+    is bound when it runs, so ``self`` is not one of its arguments: bound to
+    the unbound signature, every positional JSON argument lands one parameter
+    early (issue #52). A static method has no ``self`` and a class method has
+    lost its ``cls`` on the class already."""
+    signature = inspect.signature(member)
+    parameters = list(signature.parameters.values())
+    if parameters and parameters[0].name in ("self", "cls"):
+        signature = signature.replace(parameters=parameters[1:])
+    return signature
+
+
 def _command(group, name, dotted_path, member, write=False):
     return PublicCommand(
         group=group,
         name=name,
         cli_name=name.replace("_", "-"),
         dotted_path=dotted_path,
-        signature=inspect.signature(member),
+        signature=_called_signature(member),
         summary=_summary(member),
         write=write,
-        note=ONE_SHOT_NOTES.get(name, ""),
+        note=ONE_SHOT_NOTES.get(name, "") or _upstream_note(name),
     )
+
+
+def _upstream_note(name):
+    """What keeps the command from doing its method's job in the installed
+    telethon (issue #35). Read from the build itself, like the refusals of
+    ``runtime``, so a telethon that mends the command drops the note with
+    the refusal."""
+    if name == "sign_up" and sign_up_refused_upstream():
+        return (
+            "cannot run: the installed telethon refuses every sign-up, since third-party "
+            "applications cannot register accounts; exits 2 before a client exists"
+        )
+    if name == "edit_folder" and edit_folder_unpack_refused_upstream():
+        return (
+            "`--unpack` cannot run: the installed telethon lacks the request it sends, and "
+            "the command exits 2 before a client exists; `--entity` with `--folder` is not affected"
+        )
+    return ""
 
 
 @lru_cache(maxsize=1)
@@ -175,12 +208,22 @@ def discover_project_callables():
 
 
 # Commands whose method only makes sense in a program that stays alive. Each
-# stays a command, for the 1:1 coverage, and says here what it cannot do.
+# stays a command, for the 1:1 coverage, and says here what it cannot do:
+# `--help` and `registry public` show it next to the command. A note that
+# starts with "refused" is refused before a client exists (issues #47, #48,
+# #49), because a run that answered "done" would have been untrue;
+# `runtime._refuse_in_one_run` says the same.
 ONE_SHOT_NOTES = {
     "disconnect": "nothing to disconnect in a fresh process: the session stays untouched",
-    "conversation": "returns a Conversation bound to a live client, which is gone when the command ends",
-    "takeout": "returns a client for the takeout session, which is gone when the command ends",
-    "on": "registers an event handler in this process, which ends with the command",
-    "add_event_handler": "registers an event handler in this process, which ends with the command",
-    "remove_event_handler": "removes an event handler of this process, which has none",
+    "conversation": "refused: a Conversation waits for the replies of a program that stays alive",
+    "takeout": "refused: a takeout export runs inside a `with` block of a program that stays alive",
+    "action": "only `--action cancel` runs; every other action is refused: it repeats its request while a program that stays alive works",
+    "on": "refused: returns a decorator that would register a handler in this process, which ends with the command",
+    "add_event_handler": "refused: would register a handler in this process, which ends with the command",
+    "remove_event_handler": "refused: this process has no handler to remove",
+    "list_event_handlers": "always empty: a handler lives only in the process that registered it",
+    "set_receive_updates": "refused: would switch updates for the client of this run only, which ends with the command",
+    "catch_up": "refused: fetches the missed updates for the handlers of this process, which has none",
+    "run_until_disconnected": "waits until the connection drops or you interrupt it; no handler of any run receives the updates",
+    "end_takeout": "finishes only a takeout session the session file holds; without one it is refused, nothing is sent",
 }

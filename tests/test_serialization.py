@@ -9,11 +9,13 @@ from telethon.tl import types
 from telethon_cli import serialization
 from telethon_cli.errors import CLIError
 from telethon_cli.serialization import (
+    check_argument,
     flag_hint,
     materialize_payload,
     parse_json_input,
     parse_typed_value,
     scalar_types,
+    serialize_result,
 )
 
 
@@ -382,9 +384,18 @@ def test_key_and_iv_take_hex():
         parse_typed_value("zz", bytes, "--iv")
 
 
+def test_bytes_like_values_give_their_bytes():
+    """telethon's `iter_download` yields `memoryview` outside its direct branch (issue #44)."""
+    expected = {"__type__": "bytes", "hex": "4142"}
+
+    assert serialize_result(b"AB") == expected
+    assert serialize_result(bytearray(b"AB")) == expected
+    assert serialize_result(memoryview(b"xABx")[1:3]) == expected
+
+
 @pytest.mark.parametrize(
     "flag",
-    ["--callback", "--progress-callback", "--code-callback", "--email-code-callback", "--event", "--use-cache"],
+    ["--callback", "--progress-callback", "--code-callback", "--email-code-callback", "--event"],
 )
 def test_what_a_flag_cannot_carry_is_refused_as_text(flag):
     with pytest.raises(CLIError, match="which a flag cannot carry"):
@@ -421,3 +432,18 @@ def test_flag_hint_says_what_the_flag_carries():
         '"telethon.tl.types.InputReplyToMessage", "kwargs": {"reply_to_msg_id": 9}}}')
     # Telethon resolves `send_as` itself: a name or an id is right there.
     assert flag_hint("send_as", typing.Optional["TypeInputPeer"], "forward_messages") is None
+
+
+def test_a_flag_telethon_does_nothing_with_is_neither_checked_nor_advertised():
+    """The forms read here must not undo issue #35: the line of such a flag
+    in `--help` is the note alone (how a class could be brought is no advice),
+    and a value for it is not refused."""
+    note = "telethon 1.46.0 does nothing with it, whatever is given"
+    assert flag_hint("use_cache", type) == note
+
+    parameter = inspect.Parameter("use_cache", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=type)
+    check_argument(parameter, {"not": "a class"})
+
+    # A flag that does something keeps its form next to the note.
+    assert flag_hint("force_sms", bool) == (
+        "true or false; deprecated by telethon 1.46.0: the code is not sent as an SMS")

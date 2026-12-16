@@ -19,6 +19,7 @@ from telethon_cli import app, registry, runtime
 from telethon_cli.errors import CLIError
 from telethon_cli.serialization import (
     NOT_FROM_A_FLAG,
+    NO_EFFECT_FLAGS,
     OBJECT_BUILDERS,
     _declared,
     _item_types,
@@ -94,14 +95,21 @@ def test_every_number_and_boolean_flag_refuses_a_json_container(
 
 def _refused_before_the_client(captured, *named):
     """The refusal names the flag — or, once a call is bound before it is
-    checked, the parameter whose absence keeps it from binding."""
-    return any(name in captured.err for name in named) or "missing a required argument" in captured.err
+    checked, the parameter whose absence keeps it from binding; or the command
+    is one a single run refuses as such (issue #47), whatever its arguments."""
+    return (any(name in captured.err for name in named)
+            or "missing a required argument" in captured.err
+            or "cannot run in a process that runs one command" in captured.err)
 
 
 @pytest.mark.parametrize("container", ("{}", "[]"))
 def test_the_same_container_in_the_json_arguments_is_refused_before_the_client(
         monkeypatch, transport, capsys, one_parser, container):
     for command, param in PLAIN:
+        if param.name in NO_EFFECT_FLAGS:
+            continue  # telethon does nothing with it, whatever is given (issue #35)
+        if command.name == "end_takeout":
+            continue  # refused as such through a client that reads the session and never connects (issue #49)
         flag = _flag(param)
         payload = '{{"{}": {}}}'.format(param.name, container)
 
@@ -111,6 +119,20 @@ def test_the_same_container_in_the_json_arguments_is_refused_before_the_client(
         assert (code, transport.created) == (2, []), (command.cli_name, payload)
         # A flag the send guards refuse for their own reason is named there too.
         assert _refused_before_the_client(captured, flag), (command.cli_name, payload)
+
+
+def test_a_flag_telethon_does_nothing_with_is_not_checked_from_json_either(monkeypatch, transport, capsys):
+    """`--help` says it does nothing; a value for it is not refused from JSON
+    (issue #35): telethon ignores it, and the request goes as without it."""
+    transport.answers = [types.auth.SentCode(
+        type=types.auth.SentCodeTypeApp(length=5), phone_code_hash="hash")]
+
+    code, captured = _run(
+        monkeypatch, capsys, "auth", "send-code-request", "--phone", "+100",
+        "--kwargs-json", '{"force_sms": []}')
+
+    assert (code, captured.err) == (0, "")
+    assert [type(request).__name__ for request in transport.requests] == ["SendCodeRequest"]
 
 
 def test_a_json_number_is_still_a_number_and_a_boolean_a_boolean(monkeypatch, transport, capsys):
@@ -188,20 +210,31 @@ def test_help_says_the_flag_takes_a_list():
 # --- the boolean telethon does not annotate (issue #38) -----------------------
 
 
+def _read_flag(*arguments):
+    """What the parser and the flag reading make of one command line, up to
+    where the dispatcher takes over."""
+    namespace = app.build_parser().parse_args([*arguments, *CLIENT_FLAGS])
+    kwargs = {}
+    app._merge_flag_arguments(namespace, kwargs, namespace.public_command)
+    return kwargs
+
+
 @pytest.mark.parametrize("text, on", [("False", False), ("false", False), ("0", False),
                                       ("True", True), ("true", True), ("1", True)])
-def test_set_receive_updates_reads_a_boolean_however_it_is_spelled(
-        monkeypatch, transport, capsys, text, on):
-    transport.answers = [types.updates.State(pts=1, qts=1, seq=1, date=DATE, unread_count=0)]
+def test_set_receive_updates_reads_a_boolean_however_it_is_spelled(text, on):
+    # "False" used to be a non-empty text, which turned them on like "True".
+    assert _read_flag("updates", "set-receive-updates", "--receive-updates", text)["receive_updates"] is on
 
+
+def test_set_receive_updates_is_refused_before_a_client_once_it_is_read(monkeypatch, transport, capsys):
+    """The method changes the client of a running program, so one run refuses
+    it (issue #47) before any client is made; the reading comes first."""
     code, captured = _run(
-        monkeypatch, capsys, "updates", "set-receive-updates", "--receive-updates", text)
+        monkeypatch, capsys, "updates", "set-receive-updates", "--receive-updates", "False")
 
-    assert (code, captured.err) == (0, "")
-    # Only turning them on asks Telegram for the state: "False" used to be a
-    # non-empty text, which turned them on like "True".
-    assert [type(request).__name__ for request in transport.requests] == (
-        ["GetStateRequest"] if on else [])
+    assert (code, transport.created, transport.requests) == (2, [], [])
+    assert "cannot run in a process" in captured.err
+    assert "must be true or false" not in captured.err
 
 
 def test_set_receive_updates_refuses_what_is_no_boolean(monkeypatch, transport, capsys):

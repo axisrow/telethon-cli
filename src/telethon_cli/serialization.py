@@ -8,7 +8,7 @@ import typing
 
 from .errors import CLIError
 from .resolver import import_dotted_path
-from .runtime import refuse_client
+from .runtime import LOCATION_FORM, MEDIA_FORM, refuse_client
 from .settings import ensure_developer_mode_enabled
 
 try:
@@ -409,25 +409,98 @@ NOT_FROM_A_FLAG = {
     "email_code_callback": "a callable",
     "progress_callback": "a callable",
     "event": "a telethon.events builder",
-    "use_cache": "a class",
 }
+
+# What a flag carries where its parameter's annotation does not say (issue
+# #45): telethon annotates the download methods with `FileLike`, `OutFileLike`
+# and `MessageLike`, which all read as text, although the input location casts
+# from no text, the output is a path, and a message is an object or a file id.
+# Keyed by method too: `file` is the input of `iter_download` and the output
+# of the rest. The forms come from runtime, where the refusals show them too.
+_BYTES_INSTEAD = (
+    "; for the bytes instead of a file, give the type itself, "
+    "'{\"$ref\": \"builtins.bytes\"}' (developer mode)")
+FLAG_HINTS = {
+    "download_file": {
+        "input_location": (
+            "the file location, which is never text (a path is not one): a $call of "
+            "telethon.tl.types, such as '{}', or the Document or Photo itself. A file reference "
+            "is bytes, so that form needs developer mode; without it, only a location without "
+            "a reference can be given (README, \"Downloads\")".format(LOCATION_FORM)),
+        "file": "the output path (an existing file is overwritten); omitted, the bytes are returned",
+    },
+    "iter_download": {
+        "file": "the file location to read, like `download-file --input-location`; never text",
+    },
+    "download_media": {
+        "message": (
+            "the media to download: a Bot API file id, which needs no developer mode, or a "
+            "$call of telethon.tl.types such as '{}' (developer mode: a file reference is "
+            "bytes); a message id is not looked up".format(MEDIA_FORM)),
+        "file": (
+            "the output path or directory (an existing file is overwritten); omitted, the media "
+            "is saved in the current directory under its own name" + _BYTES_INSTEAD),
+    },
+    "download_profile_photo": {
+        "file": (
+            "the output path or directory (an existing file is overwritten); omitted, the photo "
+            "is saved in the current directory under the profile's name" + _BYTES_INSTEAD),
+    },
+}
+# A parameter telethon annotates other than its documentation says, read as
+# documented: `takeout`'s `max_file_size` is a size in bytes in the docstring
+# and in the request, and `bool` in the signature (issue #48).
+ANNOTATION_CORRECTIONS = {"max_file_size": int}
 
 
 def flag_hint(parameter, annotation, method=None):
     """One line for `--help`: what the flag carries, or ``None`` when its name
-    and the method's documentation say enough."""
+    and the method's documentation say enough. ``method`` is the name of the
+    Telethon method the parameter belongs to: ``FLAG_HINTS`` says what a
+    parameter carries where its annotation does not."""
+    override = FLAG_HINTS.get(method, {}).get(parameter)
+    if override is not None:
+        return override
     if parameter in OBJECT_BUILDERS:
         return OBJECT_BUILDERS[parameter][0]
     if parameter in NOT_FROM_A_FLAG:
         return "{}: only through $ref or $call in developer mode".format(NOT_FROM_A_FLAG[parameter])
     # `method` is the Telethon method behind the command: a parameter can mean
     # something else from one method to another.
-    annotation = _declared(parameter, annotation)
+    annotation = ANNOTATION_CORRECTIONS.get(parameter, _declared(parameter, annotation))
     if (method, parameter) in UNIX_TIME_PARAMETERS:
-        return "Unix time in seconds, UTC"
-    if _checkable(parameter, annotation, method):
-        return _takes(parameter, annotation, method) or None
-    return _plain_forms(parameter, annotation) or None
+        carries = "Unix time in seconds, UTC"
+    elif _checkable(parameter, annotation, method):
+        carries = _takes(parameter, annotation, method) or None
+    else:
+        carries = _plain_forms(parameter, annotation) or None
+    note = NO_EFFECT_FLAGS.get(parameter)
+    if not note:
+        return carries
+    if carries and _NOT_CARRIED.format("") in carries:
+        # Nothing to bring for a flag telethon does nothing with (issue #35).
+        return note
+    return "{}; {}".format(carries, note) if carries else note
+
+
+# Parameters telethon 1.46.0 keeps without using them, and the one it keeps
+# for itself (issue #35): `--help` says it next to what the flag carries, so
+# a dead flag is not taken for a working one. They stay commands' flags, for
+# the one-to-one coverage. tests/test_upstream_gaps.py holds each claim to
+# the installed telethon.
+NO_EFFECT_FLAGS = {
+    "aggressive": "telethon 1.46.0 does nothing with it",
+    "force_sms": "deprecated by telethon 1.46.0: the code is not sent as an SMS",
+    "as_album": "telethon 1.46.0 does nothing with it",
+    "allow_cache": "telethon 1.46.0 does nothing with it",
+    "use_cache": "telethon 1.46.0 does nothing with it, whatever is given",
+    "first_name": "for the sign-up, which telethon 1.46.0 refuses",
+    "last_name": "for the sign-up, which telethon 1.46.0 refuses",
+    "_retry_count": (
+        "internal: telethon's own count of a re-requested code, not a retry setting; "
+        "leave it out"
+    ),
+}
 
 
 def _carries_payload(value):
@@ -521,7 +594,7 @@ def parse_typed_value(value, annotation, flag, default=inspect.Parameter.empty):
     refuses it.
     """
     parameter = flag[len("--"):].replace("-", "_")
-    annotation = _declared(parameter, annotation)
+    annotation = ANNOTATION_CORRECTIONS.get(parameter, _declared(parameter, annotation))
     builder = OBJECT_BUILDERS.get(parameter, (None, None))[1]
     allowed = _scalars(parameter, annotation)
     items = _item_types(annotation)
@@ -777,9 +850,11 @@ def check_argument(parameter, value, method=None):
     phone number as an integer), as is ``None`` and everything a loose
     annotation does not settle."""
     flag = "--{}".format(parameter.name.replace("_", "-"))
+    if parameter.name in NO_EFFECT_FLAGS:
+        return  # telethon does nothing with it, whatever is given (issue #35)
     if parameter.name == "buttons":
         return _check_markup(value, flag)
-    annotation = _declared(parameter.name, parameter.annotation)
+    annotation = ANNOTATION_CORRECTIONS.get(parameter.name, _declared(parameter.name, parameter.annotation))
     if value is None or not _checkable(parameter.name, annotation, method):
         return
     if parameter.name in WHOLE_NUMBERS and type(value) is not int:
@@ -810,20 +885,66 @@ def check_arguments(signature, args, kwargs, method=None):
             check_argument(signature.parameters[name], value, method)
 
 
-def _serialize_iterable(value):
+def _public_attributes(value):
+    """The public attributes of ``value``: what Telethon attaches to a result
+    besides the list or the dictionary it gives of itself (``TotalList.total``,
+    the cursor of ``InlineResults``, a user's ``participant``)."""
+    return {
+        name: item
+        for name, item in getattr(value, "__dict__", {}).items()
+        if not name.startswith("_")
+    }
+
+
+def _public_properties(value):
+    """The public properties of ``value``'s classes, read. One that raises
+    without what a living program would provide says nothing here."""
+    properties = {}
+    for cls in reversed(type(value).__mro__):
+        for name, member in vars(cls).items():
+            if isinstance(member, property) and not name.startswith("_"):
+                properties[name] = member
+
+    fields = {}
+    for name in properties:
+        try:
+            fields[name] = getattr(value, name)
+        except Exception:
+            pass
+    return fields
+
+
+def _with_attached(value, rendered, full):
+    """``rendered``, the dictionary an object gives of itself, with what else
+    it carries: its public attributes, where the dictionary has no such key
+    and the attribute is set. (A TL field a dictionary leaves out because it
+    is `None` is not something carried; it stays out.)"""
+    if not (full and isinstance(rendered, dict)):
+        return rendered
+    for name, item in _public_attributes(value).items():
+        if item is not None:
+            rendered.setdefault(name, serialize_result(item, full))
+    return rendered
+
+
+def _serialize_iterable(value, full):
     if isinstance(value, dict):
-        return {str(key): serialize_result(item) for key, item in value.items()}
+        return {str(key): serialize_result(item, full) for key, item in value.items()}
 
     if isinstance(value, (list, tuple, set)):
-        return [serialize_result(item) for item in value]
+        items = [serialize_result(item, full) for item in value]
+        # A list Telethon attached something to: a page with its `total`, the
+        # inline results with their cursor. The items, then what it carries.
+        attached = _public_attributes(value) if full and type(value) is not list else {}
+        return {**serialize_result(attached, full), "items": items} if attached else items
 
     return None
 
 
-def _serialize_instance(value):
+def _serialize_instance(value, full):
     to_dict = getattr(value, "to_dict", None)
     if callable(to_dict):
-        return serialize_result(to_dict())
+        return _with_attached(value, serialize_result(to_dict(), full), full)
 
     if callable(value):
         module = getattr(value, "__module__", None) or type(value).__module__
@@ -831,41 +952,66 @@ def _serialize_instance(value):
         return {"__callable__": "{}.{}".format(module, qualname)}
 
     if hasattr(value, "__dict__"):
+        attributes = serialize_result(vars(value), full)
+        if full:
+            # An object with no dictionary of its own is told by its public
+            # self: the computed permissions of `get-permissions`, for one.
+            for name, item in _public_properties(value).items():
+                attributes.setdefault(name, serialize_result(item, full))
         return {
             "__class__": "{}.{}".format(type(value).__module__, type(value).__qualname__),
-            "attributes": serialize_result(vars(value)),
+            "attributes": attributes,
         }
 
     return str(value)
 
 
-def serialize_result(value):
+def serialize_result(value, full=False):
+    """The JSON-compatible form of ``value``. ``full`` adds what Telethon
+    carries outside the list or the dictionary a result gives of itself
+    (issue #46): a list Telethon attached something to becomes
+    ``{"items": [...], "total": 42}`` — the total Telethon reported, ``null``
+    when it reported none, never the length of the list — and an object gets
+    the public attributes and properties its own dictionary lacks. A client
+    among them stays the ``__callable__`` marker it is without ``full``; its
+    internals are never rendered."""
     if dataclasses.is_dataclass(value):
-        return serialize_result(dataclasses.asdict(value))
+        return serialize_result(dataclasses.asdict(value), full)
 
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
 
-    if isinstance(value, bytes):
-        return {"__type__": "bytes", "hex": value.hex()}
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        # Bytes-like: telethon's `iter_download` yields `memoryview` outside
+        # its direct branch, where it used to end as `<memory at 0x…>` (issue #44).
+        return {"__type__": "bytes", "hex": bytes(value).hex()}
 
     if isinstance(value, Path):
         return str(value)
 
     if TLObject and isinstance(value, TLObject):
-        return serialize_result(value.to_dict())
+        return _with_attached(value, serialize_result(value.to_dict(), full), full)
 
-    iterable = _serialize_iterable(value)
+    iterable = _serialize_iterable(value, full)
     if iterable is not None:
         return iterable
 
-    return _serialize_instance(value)
+    return _serialize_instance(value, full)
+
+
+def json_line(value):
+    """``value`` as one line of JSON (``--output jsonl``)."""
+    return json.dumps(serialize_result(value), ensure_ascii=False)
 
 
 def render_output(value, output_format):
-    rendered = serialize_result(value)
-    if output_format == "json":
+    if output_format == "jsonl":
+        # One JSON document per line: each item of a list on its own.
+        if isinstance(value, (list, tuple)):
+            return "\n".join(json_line(item) for item in value)
+        return json_line(value)
+
+    rendered = serialize_result(value, full=output_format == "full")
+    if output_format == "json" or not isinstance(rendered, str):
         return json.dumps(rendered, indent=2, sort_keys=True, ensure_ascii=False)
-    if isinstance(rendered, str):
-        return rendered
-    return json.dumps(rendered, indent=2, sort_keys=True, ensure_ascii=False)
+    return rendered
