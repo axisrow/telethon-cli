@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import telethon
 from telethon import TelegramClient
 from telethon.errors import RPCError
-from telethon.tl import functions
+from telethon.tl import functions, types
 from telethon.tl.functions.messages import AddChatUserRequest, ExportChatInviteRequest
 
 from .config import (
@@ -21,9 +21,9 @@ from .config import (
 from .errors import CLIError, UncertainOutcomeError
 
 try:
-    from telethon.tl.tlobject import TLRequest
+    from telethon.tl.tlobject import TLObject, TLRequest
 except ImportError:  # pragma: no cover - covered once bootstrap runs
-    TLRequest = None
+    TLObject = TLRequest = None
 
 try:
     from telethon.errors import SessionPasswordNeededError
@@ -703,12 +703,140 @@ def _default_get_messages_limit(command, args, kwargs):
     kwargs["limit"] = None if ranged else 1
 
 
+# The parameters that are the file location of a download method: what
+# telethon's own `utils._get_file_info` reads, which no text is.
+FILE_LOCATION_PARAMETERS = {"download_file": "input_location", "iter_download": "file"}
+# ponytail: telethon's private `utils._get_file_info`, the check its own
+# methods run, so nothing of it is repeated here. A build that renames it
+# loses the early check and keeps telethon's own, which runs later;
+# test_coverage_contract.py pins the name, so the daily coverage job goes red.
+_FILE_INFO = getattr(telethon.utils, "_get_file_info", None)
+
+# Working forms of what the download commands take, for `--help` and for the
+# refusals of `_refuse_unusable_download_arguments`. A file reference is
+# bytes, which a `$call` carries through `builtins.bytes.fromhex` in
+# developer mode only: without developer mode no location of a document or a
+# photo of a message can be given (README, "Downloads").
+_BYTES_FROM_HEX = '{"$call": {"path": "builtins.bytes.fromhex", "args": ["<hex>"]}}'
+LOCATION_FORM = (
+    '{"$call": {"path": "telethon.tl.types.InputDocumentFileLocation", "kwargs": {"id": <id>, '
+    '"access_hash": <access_hash>, "file_reference": ' + _BYTES_FROM_HEX + ', "thumb_size": ""}}}')
+MEDIA_FORM = (
+    '{"$call": {"path": "telethon.tl.types.MessageMediaDocument", "kwargs": {"document": '
+    '{"$call": {"path": "telethon.tl.types.Document", "kwargs": {"id": <id>, '
+    '"access_hash": <access_hash>, "file_reference": ' + _BYTES_FROM_HEX + ', "date": "<date>", '
+    '"mime_type": "<mime type>", "size": <size>, "dc_id": <dc id>, "attributes": []}}}}}}')
+
+
+def _refuse_unusable_file_reference(command_line, flag, location, form):
+    """A file reference is bytes, and telethon sends any other kind unchecked
+    (PR #61 review): the request goes out and fails on the reference, after
+    ``download_file`` has opened the output file. A location without one, a
+    profile photo's, is fine; empty bytes are too, which is what telethon
+    builds from a Bot API file id."""
+    if not hasattr(location, "file_reference"):
+        return
+    reference = location.file_reference
+    if isinstance(reference, bytes):
+        return
+    raise CLIError(
+        "{} {}: a file reference is bytes, not {!r}, and telethon does not check it: the "
+        "request goes out and fails on the reference, after `download-file` has opened the "
+        "output file. Build it in developer mode, where bytes come from hex:\n"
+        "  {} '{}'\n"
+        "Without developer mode, give a location that has no reference (a profile photo's "
+        "InputPeerPhotoFileLocation), a Bot API file id to `download-media --message`, or use "
+        "`download-profile-photo` (README, \"Downloads\")."
+        .format(command_line, flag, reference, flag, form))
+
+
+def _refuse_unusable_download_arguments(command, args, kwargs):
+    """Before a client exists: refuses what the download methods cannot work
+    with, for the flags and for the JSON arguments alike (issue #45).
+
+    ``download_file`` and ``iter_download`` read a file location, which no
+    text is (a path is not one), and ``download_file`` opens the output file
+    before it looks at the location, so a wrong one emptied the file it was
+    given. The location, and the media of ``download_media``, carry a file
+    reference that telethon sends unchecked unless it is bytes
+    (``_refuse_unusable_file_reference``). ``download_media`` reads text as a
+    Bot API file id and answers ``None`` for what it does not know, without a
+    request: ``--message 42`` was a silent ``null``. ``iter_download --limit
+    0`` makes telethon 1.46.0 divide by zero before its first request.
+    tests/test_downloads.py holds each to the real method, so a telethon that
+    mends one turns its test red and the entry here must go.
+    """
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return
+    # The command's signature is the method's, `self` first; the arguments are
+    # those of the call, so a positional one must not land on `self`.
+    parameters = list(signature.parameters.values())
+    if parameters and parameters[0].name == "self":
+        signature = signature.replace(parameters=parameters[1:])
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return  # a binding error: _validate_call reports it itself
+
+    command_line = "`{} {}`".format(command.group, command.cli_name)
+    location_parameter = FILE_LOCATION_PARAMETERS.get(command.name)
+    if _FILE_INFO is not None and location_parameter in bound.arguments:
+        flag = "--{}".format(location_parameter.replace("_", "-"))
+        try:
+            location = _FILE_INFO(bound.arguments[location_parameter]).location
+        except Exception as exc:
+            raise CLIError(
+                "{} {} is not a file location telethon can read ({}), and text never is one: "
+                "a path is not a location. Give an InputFileLocation of telethon.tl.types, or "
+                "the Document or Photo itself, as a $call:\n"
+                "  {} '{}'\n"
+                "Its values are in the output of `messages get-messages`; its file reference is "
+                "bytes, which a $call carries in developer mode only (README, \"Downloads\")."
+                .format(command_line, flag, exc, flag, LOCATION_FORM))
+        _refuse_unusable_file_reference(command_line, flag, location, LOCATION_FORM)
+
+    if command.name == "download_media" and "message" in bound.arguments:
+        # Text is the one thing telethon reads without an object: a Bot API file id.
+        message = bound.arguments["message"]
+        media = telethon.utils.resolve_bot_file_id(message) if isinstance(message, str) else message
+        if not isinstance(media, TLObject):
+            raise CLIError(
+                "{} --message {!r}: a message id is not looked up. The method takes the media "
+                "itself, or a Bot API file id, which is the only text it reads and which this "
+                "is not. Give the media as a $call of telethon.tl.types:\n"
+                "  --message '{}'\n"
+                "The Document is in the output of `messages get-messages`; its file reference is "
+                "bytes, which a $call carries in developer mode only. Without developer mode, "
+                "a Bot API file id is the way (README, \"Downloads\")."
+                .format(command_line, message, MEDIA_FORM))
+        if isinstance(media, types.MessageMediaWebPage) and isinstance(media.webpage, types.WebPage):
+            # What `download_media` downloads from a webpage: its photo. A web
+            # document has no file location.
+            media = media.webpage.document or media.webpage.photo
+        try:
+            location = _FILE_INFO(media).location
+        except Exception:
+            # A media telethon serves with no file location: a contact, a
+            # photo size kept in the message, a web document.
+            location = None
+        _refuse_unusable_file_reference(command_line, "--message", location, MEDIA_FORM)
+
+    if command.name == "iter_download" and bound.arguments.get("limit") == 0:
+        raise CLIError(
+            "{} --limit 0 cannot run with the installed telethon {}: `iter_download` computes "
+            "`offset % limit` before its first request and divides by zero. `--limit` is how "
+            "many chunks are yielded at most: leave it out, or give a number other than 0."
+            .format(command_line, telethon.__version__))
+
+
 def run_public_command(namespace, command, args, kwargs):
     # Before a client exists: a branch telethon cannot run must not connect,
     # and a flag it would silently drop must not send.
     _refuse_upstream_gap(command.name, kwargs)
     _refuse_dropped_flags(command, args, kwargs)
     _default_get_messages_limit(command, args, kwargs)
+    _refuse_unusable_download_arguments(command, args, kwargs)
     return _run(_run_public_command_async(namespace, command, args, kwargs))
 
 

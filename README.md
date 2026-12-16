@@ -303,6 +303,72 @@ telethon-cli settings show --output json
 telethon-cli config show --output json
 ```
 
+## Downloads
+
+`download-file`, `iter-download` and `download-media` take an input that is
+not text, and where the output goes differs between the commands. `--help`
+says what each of their flags carries.
+
+**What works without developer mode.**
+
+- `download-profile-photo --entity <user, chat or channel>`: it reads the
+  photo from the entity itself and needs no location.
+- `download-media --message <Bot API file id>`: the file id names the document
+  or photo.
+- A location without a file reference, such as a profile photo's
+  `InputPeerPhotoFileLocation`, as a `$call` of `telethon.tl.types`.
+
+**The file location.** `download-file --input-location` and `iter-download
+--file` take a location, never a path: text is refused with exit code `2`
+before a client exists. Telethon opens the output file before it reads the
+location, so a wrong one used to empty that file and then fail. A location is
+an input file location of `telethon.tl.types`, or the `Document` or `Photo`
+itself, given as a `$call`.
+
+A document or photo of a message has a `file_reference`, and a file reference
+is bytes. A `$call` takes JSON, so the bytes come through
+`builtins.bytes.fromhex`, which is allowed in developer mode only. **Without
+developer mode, `download-file` and `iter-download` have no usable location
+for such a document or photo, and neither does the `$call` form of
+`download-media --message`.** A reference that is not bytes (the text `""`,
+`null`, a number) is refused with exit code `2` before a client exists:
+telethon sends it unchecked, after the output file was opened.
+
+```bash
+telethon-cli downloads download-file --input-location '{"$call": {"path": "telethon.tl.types.InputDocumentFileLocation", "kwargs": {"id": 123, "access_hash": 456, "file_reference": {"$call": {"path": "builtins.bytes.fromhex", "args": ["…"]}}, "thumb_size": ""}}}' --file report.pdf
+```
+
+`id`, `access_hash` and the hex of `file_reference` are in the output of
+`messages get-messages`, under `media.document` of the message.
+
+**The output.** `--file` is the path to write, and an existing file is
+overwritten. Without it:
+
+- `download-file` answers the bytes, as hex: `{"__type__": "bytes", "hex": …}`.
+- `iter-download` answers the chunks in order, each in the same form, however
+  Telethon fetched them (`--chunk-size`, `--offset`). On its indirect branch
+  they used to come back as `<memory at 0x…>`.
+- `download-media` saves the media in the current directory under its file
+  name (`document_<date>` if it has none) and `download-profile-photo` under
+  the profile's name, and answers the path. For their bytes pass the type
+  itself, `--file '{"$ref": "builtins.bytes"}'` (developer mode); the text
+  `bytes` is a path, like any other text.
+- With a path, `download-file` answers `null`: the file is the result.
+
+**The media.** `download-media --message` takes the media itself. A message id
+is not looked up: a number, or text that is no Bot API file id, is refused
+with exit code `2` instead of Telethon's silent `null`. The media is a Bot API
+file id, or the message's `MessageMediaDocument` or `MessageMediaPhoto` as a
+`$call` of `telethon.tl.types`. That form carries the document's file
+reference, so it needs developer mode like the location above:
+
+```bash
+telethon-cli downloads download-media --message '{"$call": {"path": "telethon.tl.types.MessageMediaDocument", "kwargs": {"document": {"$call": {"path": "telethon.tl.types.Document", "kwargs": {"id": 123, "access_hash": 456, "file_reference": {"$call": {"path": "builtins.bytes.fromhex", "args": ["…"]}}, "date": "2026-01-01 00:00:00", "mime_type": "application/pdf", "size": 1234, "dc_id": 2, "attributes": []}}}}}}' --file report.pdf
+```
+
+`iter-download --limit` counts chunks, and `0` is refused (see "Known
+upstream gaps").
+
 ## Coverage contract
 
 The command tree mirrors the public `TelegramClient` API one to one: every
@@ -426,6 +492,10 @@ The second command answers with the exported link (abridged):
   not refused, and the check is held to the real methods of the installed
   Telethon by the test suite, so a build that forwards the fields stops
   refusing.
+- `downloads iter-download --limit 0` does not work with Telethon 1.46.0:
+  `iter_download` computes `offset % limit` before its first request and
+  divides by zero. The CLI refuses the command with exit code `2` before a
+  client exists and says why; any other limit runs as Telethon runs it.
 
 ## Schema Drift (temporary)
 
