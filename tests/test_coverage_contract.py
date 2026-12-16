@@ -42,7 +42,10 @@ KNOWN_FLAG_COLLISIONS = {
 }
 # Flags every command parser adds for itself: a parameter of the same name
 # would keep argparse from building the parser at all.
-RESERVED_FLAGS = ("--output", "--args-json", "--args-file", "--kwargs-json", "--kwargs-file")
+RESERVED_FLAGS = (
+    "--output", "--args-json", "--args-file", "--kwargs-json", "--kwargs-file",
+    "--no-auto-login",  # the mode flag of every public command (issue #32)
+)
 PARAM_PREFIX = "param_"
 
 
@@ -307,6 +310,18 @@ def test_the_update_state_guard_names_exist_in_telethon():
 
     assert callable(client._message_box.is_empty)
     assert callable(client._save_states_and_entities)
+
+
+# --- the private name the issue 45 download guard reads -----------------------
+#
+# `runtime._refuse_unusable_download_arguments` reads a file location with
+# telethon's own check, before a client exists and before `download_file`
+# opens its output file. A build that renames it would silently lose that
+# early check and leave telethon's, which runs after the file was emptied.
+
+
+def test_the_download_guard_name_exists_in_telethon():
+    assert callable(telethon.utils._get_file_info)
 
 
 # --- the name of a session's file ----------------------------------------------

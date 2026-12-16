@@ -303,6 +303,18 @@ def build_parser():
             add_client_arguments(command_parser, skip_flags=parameter_flags)
             _add_output_argument(command_parser)
             _add_json_arguments(command_parser)
+            # A check must not change what it checks (issue #32): the session
+            # as it is, signed in or not, and no login started.
+            command_parser.add_argument(
+                "--no-auto-login",
+                action="store_true",
+                help=(
+                    "Connect without signing in and never start a login: the command answers "
+                    "for the session as it is (users get-me and is-bot answer null until it "
+                    "is signed in; get-peer-id of an id and get-input-entity of me need no "
+                    "network)"
+                ),
+            )
 
             # A flag keeps its text: it is read as the parameter's annotation
             # says when the command runs (`_merge_flag_arguments`), where a
@@ -313,7 +325,7 @@ def build_parser():
                     dest="param_{}".format(param.name),
                     default=MISSING,
                     metavar=param.name.upper(),
-                    help=flag_hint(param.name, param.annotation),
+                    help=flag_hint(param.name, param.annotation, command.name),
                 )
 
             command_parser.set_defaults(
