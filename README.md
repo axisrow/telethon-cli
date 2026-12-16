@@ -369,15 +369,28 @@ of a flag is read as the parameter's type says:
   `uploads send-file --file 12345` is the path `12345`, not a number. To pass
   text with escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
 - **Numbers are checked**: `--limit 10`, `--wait-time 0.5`. A value that is not
-  a number is refused with exit code `2` (`--limit must be a number, not
-  'abc'`), and an integer parameter takes an integer only.
-- **Booleans are `true` or `false`** (also `1` or `0`): `--link-preview false`.
-  Anything else is refused.
-- **`null` is allowed only for a parameter that takes no text and whose
-  Telethon default is `None`**, where it means "not set": `--parse-mode null`,
-  or `--limit null` on `get-messages` and `iter-messages`, which asks for the
-  whole history. For any other parameter `null` is text — a file named null is
-  a file.
+  a number is refused with exit code `2` (`--wait-time must be a number, not
+  'abc'`), and an integer parameter takes an integer only (`--limit must be an
+  integer, not 'abc'`). A count is whole however Telethon annotates it:
+  `--limit 1.5`, `NaN` and `Infinity` are refused, because the request cannot
+  carry them.
+- **A list is a list**: `auth qr-login --ignored-ids '[7]'` takes a list of
+  integers and `--ignored-ids 7` is refused. Where a method takes either,
+  both are read (`messages get-messages --ids 5` and `--ids '[5, 6]'`).
+- **Booleans are `true` or `false`** (also `1` or `0`, in any case):
+  `--link-preview false`. Anything else is refused. The one parameter
+  Telethon does not annotate is read as a boolean too: `updates
+  set-receive-updates --receive-updates False` reads `False` as `false`, and
+  `--receive-updates maybe` is refused with `must be true or false`. The
+  command itself is refused in one run (see "Commands that cannot outlive one
+  run"): it would switch updates for a client that ends with the command.
+- **`null` means something or is refused.** A text parameter keeps the word
+  (`--message null`, a file named `null`) unless its type is optional
+  (`--parse-mode null` is no parse mode). A parameter that takes no text
+  reads it as "not set" where Telethon's default is `None`: `--limit null` on
+  `get-messages` and `iter-messages` asks for the whole history,
+  `--code-callback null` is no callback. Anywhere else it is refused with
+  exit code `2`.
 
 `messages get-messages` reads one message unless you ask for more — the same
 default as `client.get_messages(chat)` in Python, which the flag call no
@@ -405,26 +418,60 @@ an explicit object in every reading.
 Some objects can be given without developer mode:
 
 - `--buttons` takes JSON rows. A string is a text button; an object is one of
-  Telethon's button constructors, named by `type`, with its arguments:
+  Telethon's button constructors, named by `type`, with its arguments. A
+  normal keyboard and an inline one cannot be mixed: the CLI refuses it with
+  Telethon's own reason and exit code `2`, before a client exists.
 
   ```bash
-  telethon-cli messages send-message --entity me --message "Choose" --buttons '[["OK", "Cancel"], [{"type": "url", "text": "Site", "url": "https://example.org"}]]'
+  telethon-cli messages send-message --entity me --message "Choose" --buttons '[["OK", "Cancel"]]'
+  telethon-cli messages send-message --entity me --message "Open" --buttons '[{"type": "url", "text": "Site", "url": "https://example.org"}]'
   ```
 
-- `--filter` takes the name of a filter class: `ChannelParticipantsAdmins`,
-  `InputMessagesFilterPhotoVideo`, and so on. An unknown name is refused with
-  the list of valid ones.
+  A whole keyboard is `{"type": "clear"}` or `{"type": "force_reply", ...}`
+  (Telethon's `Button.clear()` and `Button.force_reply()`), and `null` is no
+  keyboard. What Telethon would drop without a word and send as an empty
+  keyboard — an empty object, an empty row, a class instead of a button — is
+  refused with exit code `2` before a client exists. `buttons
+  build-reply-markup` builds the keyboard and nothing else: it needs no
+  credentials, no session and no connection.
+- `--filter` takes the name of a filter class of the family the method takes:
+  18 message filters (`InputMessagesFilterPhotoVideo`, ...) for `messages
+  get-messages` and `iter-messages`, and 8 participants filters
+  (`ChannelParticipantsAdmins`, ...) for `chats get-participants` and
+  `iter-participants`. A filter of the other family is refused with exit code
+  `2` and the list for that method, whether it is named or brought as a
+  `$call` object.
 - `--key` and `--iv` take hex: `00ff`.
 - A `$ref` or `$call` under `telethon.tl.types` is always allowed, because
   those are plain constructors:
   `--entity '{"$call": {"path": "telethon.tl.types.PeerUser", "args": [7]}}'`.
   Anywhere else, `$ref` and `$call` still need developer mode.
+- A parameter whose value is a Telethon object takes that object as a `$call`
+  of `telethon.tl.types`. A raw JSON object, a list of them or an id is
+  refused with exit code `2` before a client exists; the refusal and `--help`
+  name the family and show a `$call` that reaches the request:
+
+  ```bash
+  telethon-cli bots inline-query --bot @like --query "hello" --geo-point '{"$call": {"path": "telethon.tl.types.InputGeoPoint", "kwargs": {"lat": 1, "long": 1}}}'
+  ```
+
+  `messages send-message --formatting-entities` takes a list of message
+  entities this way (one `$call` each), `--attributes` a list of document
+  attributes, and `messages forward-messages --reply-to` an `InputReplyTo`
+  object, where `send-message --reply-to` is an integer: `--help` says which
+  for each command. For an album `--formatting-entities` also takes one list
+  per file; for a single file a list of lists is refused, since the request
+  could not carry it.
 
 What a flag cannot carry at all, such as a callback or an event builder, is
 refused with a message that says so, and `--help` marks the flag.
 
 `--help` also says what every flag carries: `text`, `an integer`, `a number`,
-`true or false`, or the form of an object.
+`true or false`, `a list of integers`, or the family of an object with a
+`$call` that works. `--args-json` and `--kwargs-json` keep their JSON values,
+but the call they make is held to the same types before a client exists, and
+three methods that cannot take an argument the way it is written are handled
+by the CLI: see [Checked before a client exists](#checked-before-a-client-exists).
 
 `--args-json` and `--kwargs-json` are not affected: they carry values that are
 already JSON. Positional JSON follows the method's own order, `self` not
@@ -557,6 +604,73 @@ in the live-test matrix (`src/telethon_cli/command_matrix.py`).
 A daily job (`.github/workflows/coverage.yml`) runs the same test against the
 newest Telethon on PyPI and reports drift in an issue, so a release is noticed
 without anyone upgrading by hand. It can also be started from the Actions tab.
+
+## Checked before a client exists
+
+Whatever a command was given — flags, `--args-json`, `--kwargs-json` and the
+`--args-file`/`--kwargs-file` forms — is held to the types of the method's
+parameters before any client exists. A JSON object or list where a number or a
+boolean belongs, a fraction of a count, something that is not a callable where
+the method asks for one, or a raw value where a Telethon object belongs, is
+refused with exit code `2`, the flag is named, and nothing connects:
+
+```bash
+telethon-cli messages iter-messages --entity me --kwargs-json '{"limit": 1.5}'
+# exit 2: --limit must be an integer, not 1.5
+```
+
+A plain value of another kind is left to Telethon, as before: it takes a
+phone number as an integer.
+
+Three of Telethon 1.46.0's methods cannot take an argument the way the flag
+reads it. The CLI hands over what the method takes, or refuses; each is held
+to the real method by the test suite.
+
+- `dialogs get-dialogs` and `iter-dialogs` call `.timestamp()` on their offset
+  date, which a number does not have. `--offset-date` is handed over as the
+  date it names: Unix seconds, UTC, from 1901 to 2038. Anything else is
+  refused. The other date parameters, such as `--schedule`, are left as
+  Telethon documents them.
+
+  ```bash
+  telethon-cli dialogs get-dialogs --limit 100 --offset-date 1797220000
+  ```
+
+- `messages send-read-acknowledge` reads the id off `message.id`, so an
+  integer id, which its documentation admits, failed there. Integer ids now
+  name what to read up to: the highest of them. An explicit `--max-id` keeps
+  its priority over `--message` (`--max-id null` is none, and the ids are
+  read), Message objects are left to Telethon, and an empty or mixed list is
+  refused, because an empty one would mark the whole chat as read.
+
+  ```bash
+  telethon-cli messages send-read-acknowledge --entity me --message '[3, 10]'
+  # reads up to message 10, like --max-id 10
+  ```
+
+- `chats edit-admin` in a normal group: the group has only the overall admin
+  status, and Telethon derives it from the permission flags and fails on the
+  way. Without an explicit `--is-admin` the command stops before the request
+  that changes the status, and the message asks for one: `--is-admin true`
+  makes the user an admin with every right, `--is-admin false` removes the
+  rights. A permission flag next to an explicit `--is-admin` stops there too:
+  Telethon would leave the flag out of the request of a normal group and send
+  the status alone, which would do the opposite of what was asked
+  (`--is-admin false --pin-messages true` would remove the admin status). To
+  tell a group from a supergroup the peer has to be resolved first, so a
+  client is made there, and that lookup is what can reach Telegram: for a
+  username, a phone number, or the id of a user or a channel that the session
+  does not know yet, it is a request of its own
+  (`contacts.ResolveUsernameRequest` for `--entity mygroup`); the id of a
+  basic group resolves without one. It is the only thing that leaves; the
+  request that changes the status is not made. A supergroup keeps its rights
+  per permission.
+
+  ```bash
+  telethon-cli chats edit-admin --entity mygroup --user @user --pin-messages true
+  # exit 2 in a normal group; in a supergroup it grants the right
+  telethon-cli chats edit-admin --entity mygroup --user @user --is-admin true
+  ```
 
 ## Reading results
 

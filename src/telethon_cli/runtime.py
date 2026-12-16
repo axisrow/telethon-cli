@@ -1,12 +1,15 @@
 import asyncio
 import contextlib
+import datetime
 import getpass
 import inspect
 from pathlib import Path
 import sys
+import typing
 from urllib.parse import unquote, urlsplit
 
 import telethon
+import telethon.hints
 from telethon import TelegramClient
 from telethon.errors import RPCError
 from telethon.tl import functions, types
@@ -973,6 +976,119 @@ async def _write_async(namespace, operation, send):
     return result
 
 
+def _bound(command, args, kwargs):
+    """The call bound to the command's signature, or ``None`` when it does not
+    bind: the check that binds it for good reports that itself."""
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return None
+    try:
+        return signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return None
+
+
+def _are_messages(value):
+    """Message objects, one or many: telethon reads the id off each of them."""
+    items = value if isinstance(value, list) else [value]
+    return bool(items) and all(isinstance(item, _MESSAGE_OBJECTS) for item in items)
+
+
+_MESSAGE_OBJECTS = tuple(kind for kind in typing.get_args(telethon.hints.MessageIDLike) if kind is not int)
+
+
+def _read_acknowledge_max_id(command, bound, kwargs):
+    """``send_read_acknowledge`` reads the id off ``message.id``, so the integer
+    ids its own annotation and docstring admit failed on ``'int' object has no
+    attribute 'id'``, and an empty list asked for the whole chat to be read
+    (issue #42). Ids now name what to read up to: the highest of them, which is
+    what the method makes of them. An explicit ``--max-id`` keeps its priority
+    over ``--message``; ``--max-id null`` is none, so there the ids are read.
+    Message objects are telethon's own to read."""
+    if command.name != "send_read_acknowledge" or kwargs.get("max_id") is not None:
+        return
+    message = bound.arguments.get("message")
+    if message is None or _are_messages(message):
+        return
+    ids = [message] if type(message) is int else message if isinstance(message, list) else None
+    if ids is None or not ids or not all(type(item) is int for item in ids):
+        raise CLIError(
+            "--message takes integer message ids or Message objects, one kind per list and "
+            "at least one (an empty list would mark the whole chat as read). To read up to "
+            "a message, name its id with --max-id")
+    kwargs["max_id"] = max(ids)
+
+
+def _dialogs_offset_date(command, bound, kwargs):
+    """``get_dialogs`` and ``iter_dialogs`` call ``.timestamp()`` on the offset
+    date they are given, which a number does not have (issue #41): the number
+    is handed over as the date it names, Unix seconds in UTC. One outside the
+    range of a TL ``date`` is refused before any client exists."""
+    from .serialization import UNIX_TIME_PARAMETERS
+
+    if (command.name, "offset_date") not in UNIX_TIME_PARAMETERS:
+        return
+    value = bound.arguments.get("offset_date")
+    if value is None or isinstance(value, datetime.datetime):
+        return
+    try:
+        if type(value) not in (int, float) or not -(2 ** 31) <= value < 2 ** 31:
+            raise OverflowError
+        kwargs["offset_date"] = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        raise CLIError(
+            "--offset-date must be Unix time in seconds (UTC) from {} to {}, not {!r}".format(
+                datetime.datetime.fromtimestamp(-(2 ** 31), datetime.timezone.utc).date(),
+                datetime.datetime.fromtimestamp(2 ** 31 - 1, datetime.timezone.utc).date(),
+                value)) from None
+
+
+def _adapt_arguments(command, args, kwargs):
+    """Before a client exists: what telethon 1.46.0 cannot take the way the
+    flag reads it is given as what it takes, or refused if it names no date
+    and no message. ``kwargs`` is changed in place."""
+    bound = _bound(command, args, kwargs)
+    if bound is not None:
+        _read_acknowledge_max_id(command, bound, kwargs)
+        _dialogs_offset_date(command, bound, kwargs)
+
+
+def _refuse_mistyped_arguments(command, args, kwargs):
+    """Before a client exists: a value its parameter's type does not take, from
+    flags and from ``--args-json``/``--kwargs-json`` alike (issues #38 #39
+    #40), by ``serialization.check_arguments``, and one list of entities per
+    file where the call has a single file (issue #39)."""
+    from .serialization import check_arguments
+
+    signature = getattr(command, "signature", None)
+    if signature is not None:
+        check_arguments(signature, args, kwargs, command.name)
+        _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs)
+
+
+def _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs):
+    """``--formatting-entities`` of the send commands comes as a flat list for
+    one file, or as one list per file of an album, which ``send_message`` hands
+    on to ``send_file``. For a single file a nested list used to pass and to
+    fail at the wire (``TypeError``), after the client had connected: it is
+    refused here, before any client exists. The branch is the one the send
+    guards read (``_send_branch``), of the call bound as the method is
+    called, so a positional album is an album too."""
+    from .serialization import one_list_per_file
+
+    if command.name not in ("send_message", "send_file"):
+        return
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return  # a call the method cannot take is reported where it binds for good
+    if one_list_per_file(bound.arguments.get("formatting_entities")) and _send_branch(bound) != "album":
+        raise CLIError(
+            "`{} {}` takes one flat list of entities in --formatting-entities, not a list of "
+            "lists: one list per file is for an album, `--file` with several files. Nothing "
+            "was sent.".format(command.group, command.cli_name))
+
+
 def _read_set_proxy(command, args, kwargs):
     """``base set-proxy`` owns ``--proxy``: read it like the client flag of
     every other command, as a URL, and hand telethon what ``set_proxy`` takes.
@@ -993,6 +1109,19 @@ def _read_set_proxy(command, args, kwargs):
 
 
 async def _run_public_command_async(namespace, command, args, kwargs, emit=None):
+    # First thing in the coroutine, before anything is made: what telethon
+    # cannot take the way the flag reads it is given as what it takes.
+    _adapt_arguments(command, args, kwargs)
+    # Before anything is made: a value of a type the method does not take is
+    # refused, for flags and for `--args-json`/`--kwargs-json` alike.
+    _refuse_mistyped_arguments(command, args, kwargs)
+    static = inspect.getattr_static(telethon.TelegramClient, command.name, None)
+    if isinstance(static, staticmethod):
+        # A static method needs no client (issue #36): `buttons
+        # build-reply-markup` runs without credentials, a session or a
+        # connection.
+        _validate_call(static.__func__, args, kwargs, command.dotted_path)
+        return static.__func__(*args, **kwargs)
     proxy_url, args, kwargs = _read_set_proxy(command, args, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
@@ -1020,6 +1149,8 @@ async def _run_public_command_async(namespace, command, args, kwargs, emit=None)
         elif command.name == "start":
             result = await _auth_start(namespace, client, command, args, kwargs)
         else:
+            if command.name == "edit_admin":
+                await _refuse_rights_a_normal_group_cannot_hold(client, command, args, kwargs)
             result = await _call(namespace, client, command, method, args, kwargs, emit=emit)
         if proxy_url is not None:
             # The proxy now sits on a client that is about to be discarded, so
@@ -1037,6 +1168,54 @@ async def _run_public_command_async(namespace, command, args, kwargs, emit=None)
         return result
     finally:
         await _disconnect(client)
+
+
+async def _refuse_rights_a_normal_group_cannot_hold(client, command, args, kwargs):
+    """``chats edit-admin`` in a normal group: the group has only the overall
+    admin status, and telethon 1.46.0 sends that status alone there, leaving
+    every right flag out of the request. Without ``--is-admin`` it derives the
+    status from the rights and crashes on the way (``KeyError: 'change_info'``);
+    with one, it would send the opposite of what was asked (``--is-admin false
+    --pin-messages true`` removes the admin status). So the request that changes
+    the status is not made without an explicit ``--is-admin``, nor with a right
+    flag next to one: the peer has to be resolved to tell a group from a
+    supergroup, which may itself ask Telegram (a username, an id the session
+    does not know yet), so the refusal comes after the client and before that
+    request (issue #43). A supergroup keeps its rights per permission."""
+    is_admin = kwargs.get("is_admin")
+    rights = _right_flags(command, kwargs)
+    if is_admin is not None and not rights:
+        return
+    entity = args[0] if args else kwargs.get("entity")
+    if entity is None:
+        return
+    if not isinstance(await client.get_input_entity(entity), types.InputPeerChat):
+        return
+    if is_admin is None:
+        raise CLIError(
+            "`chats edit-admin` in a normal group has only the overall admin status, no right "
+            "per permission: a permission flag would either fail or make the user a full "
+            "admin. Say which it is: --is-admin true (admin with every right) or --is-admin "
+            "false. Nothing was changed.")
+    raise CLIError(
+        "`chats edit-admin` in a normal group has only the overall admin status: telethon would "
+        "leave {} out of the request and send --is-admin {} alone, which {}. Drop the right "
+        "flags, or grant them in a supergroup. Nothing was changed.".format(
+            ", ".join(rights), "true" if is_admin else "false",
+            "makes the user an admin with every right" if is_admin else "removes the admin status"))
+
+
+def _right_flags(command, kwargs):
+    """The flags ``edit_admin`` was given besides ``entity``, ``user`` and
+    ``--is-admin``, by the method's own signature, set to something. They are
+    all keyword-only, so they are in ``kwargs`` however they were given."""
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return []
+    return ["--{}".format(name.replace("_", "-"))
+            for name, value in kwargs.items()
+            if name in signature.parameters and name not in ("entity", "user", "is_admin")
+            and value is not None]
 
 
 def _default_get_messages_limit(command, args, kwargs):

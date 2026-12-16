@@ -145,6 +145,13 @@ def test_non_live_commands_have_mocked_runtime_coverage(monkeypatch, tmp_path, s
         assert created_clients == []
         return
 
+    if spec.method_name == "build_reply_markup":
+        # A static method needs no client (issue #36): the real one answers.
+        assert runtime.run_public_command(
+            _namespace(), _command(spec), [], {"buttons": None}) is None
+        assert created_clients == []
+        return
+
     result = runtime.run_public_command(
         _namespace(api_id=100, api_hash="hash"),
         _command(spec),
