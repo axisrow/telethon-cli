@@ -1,7 +1,9 @@
 import argparse
+import inspect
 
 import pytest
 from telethon.sessions import MemorySession
+from telethon.tl import types
 
 from telethon_cli import runtime
 from telethon_cli.command_matrix import (
@@ -65,6 +67,10 @@ class _MatrixClient:
     async def is_user_authorized(self):
         return True
 
+    async def get_me(self, input_peer=False):
+        # What `auth start` answers with: the account, a real one (issue #34).
+        return types.User(id=7, first_name="Matrix")
+
     def __getattr__(self, name):
         if name in runtime.NO_AUTO_CONNECT_METHODS:
             def _sync(*args, **kwargs):
@@ -120,10 +126,23 @@ def test_non_live_commands_have_mocked_runtime_coverage(monkeypatch, tmp_path, s
     ]
     if command.note.startswith("refused") or command.name == "end_takeout":
         # Refused in a single run (issues #47, #48, #49), said by its note in
-        # the registry: nothing connects, so nothing is sent.
+        # the registry: nothing connects, so nothing is sent. The call binds
+        # first (issue #52), so every required parameter gets a stand-in.
         with pytest.raises(CLIError, match="Nothing was sent"):
-            runtime.run_public_command(_namespace(api_id=100, api_hash="hash"), command, [], {})
+            runtime.run_public_command(
+                _namespace(api_id=100, api_hash="hash"), command, [],
+                {parameter.name: "x" for parameter in command.signature.parameters.values()
+                 if parameter.default is inspect.Parameter.empty})
         assert not any(client.connected for client in created_clients)
+        return
+
+    if spec.method_name == "sign_up":
+        # Refused before a client exists while telethon refuses every sign-up
+        # (issue #35): exit code 2 is what the command does.
+        with pytest.raises(CLIError, match="cannot sign up"):
+            runtime.run_public_command(
+                _namespace(api_id=100, api_hash="hash"), _command(spec), [], {})
+        assert created_clients == []
         return
 
     result = runtime.run_public_command(
@@ -133,6 +152,11 @@ def test_non_live_commands_have_mocked_runtime_coverage(monkeypatch, tmp_path, s
         {},
     )
 
-    assert result["name"] == spec.method_name
+    if spec.method_name == "start":
+        # `auth start` answers with the account the session is signed in as,
+        # not with the client telethon's method returns (issue #34).
+        assert (result["authorized"], result["signed_in"], result["user"].id) == (True, False, 7)
+    else:
+        assert result["name"] == spec.method_name
     assert len(created_clients) == 1
     assert created_clients[0].disconnected is True

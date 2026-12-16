@@ -183,11 +183,13 @@ telethon-cli login --bot-token 123456:ABC-DEF...
 ```
 
 The `auth` commands sign in by themselves, as the Telethon methods do: they run
-on a client that is connected but not logged in yet. So `auth start`,
-`auth sign-in --phone … --code …` and `auth send-code-request --phone …` work
-on a fresh session, and `auth sign-in --bot-token …` signs one in as a bot.
-`auth qr-login` prints a login link on stderr and waits until it is opened; if
-the link expires first, the command exits with `2`.
+on a client that is connected but not logged in yet. Each one is one step of
+Telethon's sign-in, so they are run in sequence: `auth send-code-request --phone
+…` answers the code, and `auth sign-in --phone … --code …` needs the
+`--phone-code-hash` it answered. `auth sign-in --bot-token …` signs a session
+in as a bot. `auth qr-login` prints a login link on stderr and waits until it
+is opened; if the link expires first, the command exits with `2`. "Signing in"
+below has the sequences that work, with 2FA and without a terminal.
 
 Typical first-run flow:
 
@@ -197,7 +199,12 @@ telethon-cli login
 telethon-cli users get-me --output json
 ```
 
-To remove the saved session and force a fresh login next time:
+To remove the saved session and force a fresh login next time. The session
+file carries the `--session` name with `.session` appended, unless the name
+already ends with it (Telethon's own rule, so `--session with.dot` is the file
+`with.dot.session`), and `logout` removes exactly that file and its
+`-journal`, `-shm` and `-wal` companions, whatever dots are in the name or its
+directory. A neighbouring file of another name is never touched:
 
 ```bash
 telethon-cli logout
@@ -237,6 +244,120 @@ python -m telethon_cli registry public --output json
 telethon-cli users get-me --output json
 ```
 
+## Signing in
+
+Every command runs in its own process, so a sign-in that Telethon does inside
+one program is a sequence of commands here. Each step connects without signing
+in, and a step that lacks what it needs exits with `2` and says what — never
+with a traceback, and it never asks Telegram for the code again on its own.
+
+**By phone, without a terminal.** Have the code sent, then sign in with it and
+the hash the first command answered:
+
+```bash
+telethon-cli auth send-code-request --phone +15551234567 --output json
+telethon-cli auth sign-in --phone +15551234567 --code 12345 --phone-code-hash "…" --output json
+```
+
+The first command answers Telegram's `SentCode` (abridged):
+
+```json
+{"phone_code_hash": "…", "type": …}
+```
+
+`--phone-code-hash` is required with `--code`: Telethon keeps the hash of the
+last code request in memory, for the client that made it, and that client is
+gone by the next command. `auth sign-in --phone …` on its own has the code
+sent, like `auth send-code-request`.
+
+**With two-step verification.** On an account with 2FA, the sign-in above,
+`auth qr-login` and `auth start` stop where Telethon asks for the password. The
+command goes on
+with the `--password` it was given, with `--2fa-password` (or `TG_PASSWORD`),
+or with a prompt where there is a terminal. With none of these it exits with
+`2` and names the next step. The same call finishes the login from a script;
+it is what Telethon's `sign_in` documents for a sign-in that stopped at the
+password:
+
+```bash
+telethon-cli auth sign-in --password "<2FA password>" --output json
+```
+
+**With a terminal.** `telethon-cli login` asks for the phone number, the code
+and the 2FA password itself. `auth start` is Telethon's own dialogue for the
+same: its questions are asked on the terminal and its "Signed in" line goes
+to stderr, and stdout is one result, naming the account and saying whether
+this run signed it in (abridged):
+
+```json
+{"authorized": true, "signed_in": true, "session": "/project/.telethon-cli/session", "user": {"_": "User", "id": 123456789}}
+```
+
+Wherever the phone number or the code is not given, `auth start` reads it
+with Telethon's own prompt, so without a terminal it signs in only what asks
+nothing by hand: a bot token, a session that is signed in already, or `--phone`
+together with a `--code-callback` that reads the code without a terminal.
+Anything else on a session that is not signed in exits with `2` before any
+code is sent, instead of sending a code it cannot read. Without a terminal,
+give it a bot token, or use the sequences above.
+
+**A session that is signed in already is never switched to another account.**
+`login --bot-token …`, `auth start --bot-token …` and `auth sign-in
+--bot-token …` then keep the current account and say so on stderr: the first
+two answer `"signed_in": false`, `auth sign-in --bot-token` answers with the
+account itself. The token is not used and never printed. To sign in as
+another account, use another `--session` or run `telethon-cli logout` first.
+
+**The recovery address.** `auth edit-2fa --email …` makes Telegram send a code
+to the new address, which `edit_2fa` asks a callback for and a flag cannot
+carry. Where there is a terminal the command asks for the code; where there is
+none it exits with `2` before anything is sent. To set the password alone,
+leave `--email` out.
+
+### Checking a session
+
+`users is-user-authorized` connects and answers for the saved session, `false`
+or `true`, and never starts a login: a check cannot change what it checks.
+Every other command signs in first when the session is not signed in, and asks
+for the phone number and the code where there is a terminal. For Telethon's own
+answer without that, add `--no-auto-login`: the command then runs on a client
+that is connected but not signed in, and no login is started.
+
+```bash
+telethon-cli users get-me --no-auto-login --output json   # null until the session is signed in
+telethon-cli users is-bot --no-auto-login --output json   # null until the session is signed in
+telethon-cli users get-peer-id --peer -1001234567890 --no-auto-login   # -1001234567890
+telethon-cli users get-input-entity --peer me --no-auto-login         # {"_": "InputPeerSelf"}
+```
+
+A peer is resolved in two ways. Without the network: an id, `me` as an input
+entity, and an entity the session file already knows. Over the network:
+everything else, such as a `@username` the session has not seen, a phone
+number or an invite link. The network needs a signed-in session: with
+`--no-auto-login` such a command exits with `2` and says to drop the flag, and
+without the flag it signs in first, like every command.
+
+### What Telethon 1.46.0 cannot do
+
+- `auth sign-up` cannot run: Telethon refuses every sign-up, because
+  third-party applications cannot register accounts (telethon issue #4050).
+  The command exits with `2` before a client exists. `--help` and `registry
+  public` say so next to the command, and the same for `dialogs edit-folder`,
+  whose `--unpack` cannot run either ("Known upstream gaps").
+- These flags stay for the one-to-one coverage, and `--help` marks each as
+  having no effect: `auth send-code-request --force-sms` and `auth start
+  --force-sms` (deprecated; the code is not sent as an SMS), `auth start
+  --first-name` and `--last-name` (for the sign-up that is refused), `chats
+  iter-participants --aggressive` and `chats get-participants --aggressive`,
+  `messages forward-messages --as-album`, `uploads send-file --allow-cache`
+  and `uploads upload-file --use-cache`. `auth send-code-request
+  ---retry-count` is Telethon's own count of a re-requested code, not a retry
+  setting; leave it out.
+
+The refusal and its note read the installed Telethon: a build that signs up
+drops them by itself. A build that gives one of these parameters its effect
+back turns the test suite red, until its entry is gone.
+
 ## Flag values
 
 Every command has one flag per parameter of its Telethon method, and the value
@@ -261,7 +382,9 @@ of a flag is read as the parameter's type says:
 `messages get-messages` reads one message unless you ask for more — the same
 default as `client.get_messages(chat)` in Python, which the flag call no
 longer loses: `--entity me` without `--limit` means `--limit 1`, for the flags
-and for `--args-json`/`--kwargs-json` alike. A `--min-id` + `--max-id` pair
+and for `--args-json`/`--kwargs-json` alike. A limit given as the second
+`--args-json` argument (`["me", 5]`, `["me", 0]`, `["me", null]`) is a given
+limit, like `--limit 5`. A `--min-id` + `--max-id` pair
 keeps Telethon's range reading, `--ids` works as before, and `iter-messages`
 without `--limit` still pages through everything.
 
@@ -304,7 +427,24 @@ refused with a message that says so, and `--help` marks the flag.
 `true or false`, or the form of an object.
 
 `--args-json` and `--kwargs-json` are not affected: they carry values that are
-already JSON.
+already JSON. Positional JSON follows the method's own order, `self` not
+counted: `--args-json '["me", 5]'` on `get-messages` is `--entity me --limit 5`.
+
+Everything a command was given — flags, `--args-json`, `--kwargs-json` and the
+`-file` forms — is checked against the method's signature before a client
+exists. A missing parameter, one given both positionally and by flag, an
+unknown `--kwargs-json` name or too many positional arguments exit with `2`,
+name the parameter, and never connect, sign in or send:
+
+```bash
+telethon-cli messages send-message --message hi
+# exit 2: Invalid arguments for telethon.client.messages.MessageMethods.send_message:
+#         missing a required argument: 'entity'
+```
+
+The send guards read the same call: an album given to `uploads send-file` in
+`--args-json` (`["me", [file, file]]`) is refused with `--buttons` or `--ttl`
+like one given by `--file`.
 
 Dangerous features are gated behind project-wide developer mode. Enable it once
 from settings and explicitly confirm the warning before using `call`,
@@ -330,6 +470,72 @@ telethon-cli call telethon.tl.functions.help.GetConfigRequest --client-invoke --
 telethon-cli settings show --output json
 telethon-cli config show --output json
 ```
+
+## Downloads
+
+`download-file`, `iter-download` and `download-media` take an input that is
+not text, and where the output goes differs between the commands. `--help`
+says what each of their flags carries.
+
+**What works without developer mode.**
+
+- `download-profile-photo --entity <user, chat or channel>`: it reads the
+  photo from the entity itself and needs no location.
+- `download-media --message <Bot API file id>`: the file id names the document
+  or photo.
+- A location without a file reference, such as a profile photo's
+  `InputPeerPhotoFileLocation`, as a `$call` of `telethon.tl.types`.
+
+**The file location.** `download-file --input-location` and `iter-download
+--file` take a location, never a path: text is refused with exit code `2`
+before a client exists. Telethon opens the output file before it reads the
+location, so a wrong one used to empty that file and then fail. A location is
+an input file location of `telethon.tl.types`, or the `Document` or `Photo`
+itself, given as a `$call`.
+
+A document or photo of a message has a `file_reference`, and a file reference
+is bytes. A `$call` takes JSON, so the bytes come through
+`builtins.bytes.fromhex`, which is allowed in developer mode only. **Without
+developer mode, `download-file` and `iter-download` have no usable location
+for such a document or photo, and neither does the `$call` form of
+`download-media --message`.** A reference that is not bytes (the text `""`,
+`null`, a number) is refused with exit code `2` before a client exists:
+telethon sends it unchecked, after the output file was opened.
+
+```bash
+telethon-cli downloads download-file --input-location '{"$call": {"path": "telethon.tl.types.InputDocumentFileLocation", "kwargs": {"id": 123, "access_hash": 456, "file_reference": {"$call": {"path": "builtins.bytes.fromhex", "args": ["…"]}}, "thumb_size": ""}}}' --file report.pdf
+```
+
+`id`, `access_hash` and the hex of `file_reference` are in the output of
+`messages get-messages`, under `media.document` of the message.
+
+**The output.** `--file` is the path to write, and an existing file is
+overwritten. Without it:
+
+- `download-file` answers the bytes, as hex: `{"__type__": "bytes", "hex": …}`.
+- `iter-download` answers the chunks in order, each in the same form, however
+  Telethon fetched them (`--chunk-size`, `--offset`). On its indirect branch
+  they used to come back as `<memory at 0x…>`.
+- `download-media` saves the media in the current directory under its file
+  name (`document_<date>` if it has none) and `download-profile-photo` under
+  the profile's name, and answers the path. For their bytes pass the type
+  itself, `--file '{"$ref": "builtins.bytes"}'` (developer mode); the text
+  `bytes` is a path, like any other text.
+- With a path, `download-file` answers `null`: the file is the result.
+
+**The media.** `download-media --message` takes the media itself. A message id
+is not looked up: a number, or text that is no Bot API file id, is refused
+with exit code `2` instead of Telethon's silent `null`. The media is a Bot API
+file id, or the message's `MessageMediaDocument` or `MessageMediaPhoto` as a
+`$call` of `telethon.tl.types`. That form carries the document's file
+reference, so it needs developer mode like the location above:
+
+```bash
+telethon-cli downloads download-media --message '{"$call": {"path": "telethon.tl.types.MessageMediaDocument", "kwargs": {"document": {"$call": {"path": "telethon.tl.types.Document", "kwargs": {"id": 123, "access_hash": 456, "file_reference": {"$call": {"path": "builtins.bytes.fromhex", "args": ["…"]}}, "date": "2026-01-01 00:00:00", "mime_type": "application/pdf", "size": 1234, "dc_id": 2, "attributes": []}}}}}}' --file report.pdf
+```
+
+`iter-download --limit` counts chunks, and `0` is refused (see "Known
+upstream gaps").
 
 ## Coverage contract
 
@@ -538,6 +744,15 @@ The second command answers with the exported link (abridged):
   another Telegram client; `--entity` with `--folder` is not affected. The
   check is made against the installed Telethon, so it goes away by itself
   with a build that has the request.
+- A `types.Message` that carries media, given as `messages send-message
+  --message` (it takes a `$call`), is resent through `send_file`: Telethon
+  1.46.0 leaves `--noforwards`, `--clear-draft` and the other flags of the
+  `--file` branch out of that request, and `--attributes`, `--thumb`,
+  `--force-document`, `--supports-streaming` and `--nosound-video`, which only
+  the `--file` branch reads, go nowhere: a photo that already exists is resent
+  as a photo whatever `--force-document` says. The CLI refuses it with exit
+  code `2` before a client exists and names the flags, like the next bullet.
+  A Message without media goes to the text request and is not refused.
 - Telethon 1.46.0 accepts some `messages send-message` and `uploads send-file`
   flags but silently leaves them out of the request it sends: with `--file`,
   `send_message` forwards only part of its parameters to `send_file`, whose
@@ -554,6 +769,10 @@ The second command answers with the exported link (abridged):
   not refused, and the check is held to the real methods of the installed
   Telethon by the test suite, so a build that forwards the fields stops
   refusing.
+- `downloads iter-download --limit 0` does not work with Telethon 1.46.0:
+  `iter_download` computes `offset % limit` before its first request and
+  divides by zero. The CLI refuses the command with exit code `2` before a
+  client exists and says why; any other limit runs as Telethon runs it.
 
 ## Schema Drift (temporary)
 
@@ -612,7 +831,9 @@ are refused, with the same reason, before a client exists; others run and
 answer what one run can answer.
 
 - `base is-connected` connects with the current settings and answers for real:
-  `false` means the connection could not be made.
+  `false` means the connection could not be made; the reason is printed on
+  stderr, and the exit code is `0` because `false` is the answer. A setting the
+  CLI refuses, such as an invalid `--proxy` URL, still exits with `2`.
 - `base set-proxy --proxy <url>` takes a proxy URL like the `--proxy` flag of
   the other commands, applies it and connects through it, to tell whether it
   works:

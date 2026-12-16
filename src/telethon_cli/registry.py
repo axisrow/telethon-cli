@@ -9,6 +9,7 @@ from pathlib import Path
 from telethon import TelegramClient
 
 from .chats import add_member, export_invite
+from .runtime import edit_folder_unpack_refused_upstream, sign_up_refused_upstream
 
 
 # A group is named after the telethon.client module of its mixin, except where
@@ -22,6 +23,7 @@ class PublicCommand:
     name: str
     cli_name: str
     dotted_path: str
+    # The signature the command is called with: the method's, without `self`.
     signature: inspect.Signature
     summary: str
     # A hand-written write (``CURATED_WRITES``): ``app`` runs it through
@@ -75,17 +77,48 @@ def _group(cls):
     return GROUP_RENAMES.get(module_name, module_name)
 
 
+def _called_signature(member):
+    """``member``'s signature as the command calls it. A method of the client
+    is bound when it runs, so ``self`` is not one of its arguments: bound to
+    the unbound signature, every positional JSON argument lands one parameter
+    early (issue #52). A static method has no ``self`` and a class method has
+    lost its ``cls`` on the class already."""
+    signature = inspect.signature(member)
+    parameters = list(signature.parameters.values())
+    if parameters and parameters[0].name in ("self", "cls"):
+        signature = signature.replace(parameters=parameters[1:])
+    return signature
+
+
 def _command(group, name, dotted_path, member, write=False):
     return PublicCommand(
         group=group,
         name=name,
         cli_name=name.replace("_", "-"),
         dotted_path=dotted_path,
-        signature=inspect.signature(member),
+        signature=_called_signature(member),
         summary=_summary(member),
         write=write,
-        note=ONE_SHOT_NOTES.get(name, ""),
+        note=ONE_SHOT_NOTES.get(name, "") or _upstream_note(name),
     )
+
+
+def _upstream_note(name):
+    """What keeps the command from doing its method's job in the installed
+    telethon (issue #35). Read from the build itself, like the refusals of
+    ``runtime``, so a telethon that mends the command drops the note with
+    the refusal."""
+    if name == "sign_up" and sign_up_refused_upstream():
+        return (
+            "cannot run: the installed telethon refuses every sign-up, since third-party "
+            "applications cannot register accounts; exits 2 before a client exists"
+        )
+    if name == "edit_folder" and edit_folder_unpack_refused_upstream():
+        return (
+            "`--unpack` cannot run: the installed telethon lacks the request it sends, and "
+            "the command exits 2 before a client exists; `--entity` with `--folder` is not affected"
+        )
+    return ""
 
 
 @lru_cache(maxsize=1)

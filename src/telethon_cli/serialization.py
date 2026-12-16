@@ -8,7 +8,7 @@ import typing
 
 from .errors import CLIError
 from .resolver import import_dotted_path
-from .runtime import refuse_client
+from .runtime import LOCATION_FORM, MEDIA_FORM, refuse_client
 from .settings import ensure_developer_mode_enabled
 
 try:
@@ -275,7 +275,43 @@ NOT_FROM_A_FLAG = {
     "email_code_callback": "a callable",
     "progress_callback": "a callable",
     "event": "a telethon.events builder",
-    "use_cache": "a class",
+}
+
+# What a flag carries where its parameter's annotation does not say (issue
+# #45): telethon annotates the download methods with `FileLike`, `OutFileLike`
+# and `MessageLike`, which all read as text, although the input location casts
+# from no text, the output is a path, and a message is an object or a file id.
+# Keyed by method too: `file` is the input of `iter_download` and the output
+# of the rest. The forms come from runtime, where the refusals show them too.
+_BYTES_INSTEAD = (
+    "; for the bytes instead of a file, give the type itself, "
+    "'{\"$ref\": \"builtins.bytes\"}' (developer mode)")
+FLAG_HINTS = {
+    "download_file": {
+        "input_location": (
+            "the file location, which is never text (a path is not one): a $call of "
+            "telethon.tl.types, such as '{}', or the Document or Photo itself. A file reference "
+            "is bytes, so that form needs developer mode; without it, only a location without "
+            "a reference can be given (README, \"Downloads\")".format(LOCATION_FORM)),
+        "file": "the output path (an existing file is overwritten); omitted, the bytes are returned",
+    },
+    "iter_download": {
+        "file": "the file location to read, like `download-file --input-location`; never text",
+    },
+    "download_media": {
+        "message": (
+            "the media to download: a Bot API file id, which needs no developer mode, or a "
+            "$call of telethon.tl.types such as '{}' (developer mode: a file reference is "
+            "bytes); a message id is not looked up".format(MEDIA_FORM)),
+        "file": (
+            "the output path or directory (an existing file is overwritten); omitted, the media "
+            "is saved in the current directory under its own name" + _BYTES_INSTEAD),
+    },
+    "download_profile_photo": {
+        "file": (
+            "the output path or directory (an existing file is overwritten); omitted, the photo "
+            "is saved in the current directory under the profile's name" + _BYTES_INSTEAD),
+    },
 }
 # A parameter telethon annotates other than its documentation says, read as
 # documented: `takeout`'s `max_file_size` is a size in bytes in the docstring
@@ -283,21 +319,51 @@ NOT_FROM_A_FLAG = {
 ANNOTATION_CORRECTIONS = {"max_file_size": int}
 
 
-def flag_hint(parameter, annotation):
+def flag_hint(parameter, annotation, method=None):
     """One line for `--help`: what the flag carries, or ``None`` when its name
-    and the method's documentation say enough."""
+    and the method's documentation say enough. ``method`` is the name of the
+    Telethon method the parameter belongs to: ``FLAG_HINTS`` says what a
+    parameter carries where its annotation does not."""
+    override = FLAG_HINTS.get(method, {}).get(parameter)
+    if override is not None:
+        return override
     if parameter in OBJECT_BUILDERS:
         return OBJECT_BUILDERS[parameter][0]
     if parameter in NOT_FROM_A_FLAG:
         return "{}: only through $ref or $call in developer mode".format(NOT_FROM_A_FLAG[parameter])
     allowed = scalar_types(ANNOTATION_CORRECTIONS.get(parameter, annotation))
     if allowed is None:
-        return None
-    if bool in allowed:
-        return "true or false"
-    if str in allowed:
-        return "text"
-    return "a number" if float in allowed else "an integer"
+        carries = None
+    elif bool in allowed:
+        carries = "true or false"
+    elif str in allowed:
+        carries = "text"
+    else:
+        carries = "a number" if float in allowed else "an integer"
+    note = NO_EFFECT_FLAGS.get(parameter)
+    if not note:
+        return carries
+    return "{}; {}".format(carries, note) if carries else note
+
+
+# Parameters telethon 1.46.0 keeps without using them, and the one it keeps
+# for itself (issue #35): `--help` says it next to what the flag carries, so
+# a dead flag is not taken for a working one. They stay commands' flags, for
+# the one-to-one coverage. tests/test_upstream_gaps.py holds each claim to
+# the installed telethon.
+NO_EFFECT_FLAGS = {
+    "aggressive": "telethon 1.46.0 does nothing with it",
+    "force_sms": "deprecated by telethon 1.46.0: the code is not sent as an SMS",
+    "as_album": "telethon 1.46.0 does nothing with it",
+    "allow_cache": "telethon 1.46.0 does nothing with it",
+    "use_cache": "telethon 1.46.0 does nothing with it, whatever is given",
+    "first_name": "for the sign-up, which telethon 1.46.0 refuses",
+    "last_name": "for the sign-up, which telethon 1.46.0 refuses",
+    "_retry_count": (
+        "internal: telethon's own count of a re-requested code, not a retry setting; "
+        "leave it out"
+    ),
+}
 
 
 def _carries_payload(value):
@@ -506,8 +572,10 @@ def serialize_result(value, full=False):
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
 
-    if isinstance(value, bytes):
-        return {"__type__": "bytes", "hex": value.hex()}
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        # Bytes-like: telethon's `iter_download` yields `memoryview` outside
+        # its direct branch, where it used to end as `<memory at 0x…>` (issue #44).
+        return {"__type__": "bytes", "hex": bytes(value).hex()}
 
     if isinstance(value, Path):
         return str(value)

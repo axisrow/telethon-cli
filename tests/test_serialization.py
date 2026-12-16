@@ -14,6 +14,7 @@ from telethon_cli.serialization import (
     parse_json_input,
     parse_typed_value,
     scalar_types,
+    serialize_result,
 )
 
 
@@ -316,9 +317,18 @@ def test_key_and_iv_take_hex():
         parse_typed_value("zz", bytes, "--iv")
 
 
+def test_bytes_like_values_give_their_bytes():
+    """telethon's `iter_download` yields `memoryview` outside its direct branch (issue #44)."""
+    expected = {"__type__": "bytes", "hex": "4142"}
+
+    assert serialize_result(b"AB") == expected
+    assert serialize_result(bytearray(b"AB")) == expected
+    assert serialize_result(memoryview(b"xABx")[1:3]) == expected
+
+
 @pytest.mark.parametrize(
     "flag",
-    ["--callback", "--progress-callback", "--code-callback", "--email-code-callback", "--event", "--use-cache"],
+    ["--callback", "--progress-callback", "--code-callback", "--email-code-callback", "--event"],
 )
 def test_what_a_flag_cannot_carry_is_refused_as_text(flag):
     with pytest.raises(CLIError, match="which a flag cannot carry"):
