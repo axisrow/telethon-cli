@@ -62,6 +62,33 @@ def _media(reference):
 MEDIA = _media(FROM_HEX)
 
 
+def _photo(reference, **extra):
+    """A photo whose file reference is ``reference``, with one still size
+    unless ``extra`` brings its own ``sizes``."""
+    if "sizes" not in extra:
+        extra["sizes"] = [_call("PhotoSize", type="x", w=1, h=1, size=4)]
+    return _call("Photo", id=5, access_hash=6, file_reference=reference, date="2026-01-01 00:00:00+00:00",
+                 dc_id=None, **extra)
+
+
+def _web_page(**media):
+    """A web page carrying a ``document`` or a ``photo``; with neither there is
+    nothing to download from it."""
+    return _call("MessageMediaWebPage", webpage=_call(
+        "WebPage", id=1, url="https://example.org", display_url="example.org", hash=2, **media))
+
+
+def _message(media):
+    """A message whose media is ``media``."""
+    return _call("Message", id=42, peer_id=_call("PeerUser", 7), media=media)
+
+
+def _service_message(action, **extra):
+    """A service message of ``action``. `download_media` reads a file from one
+    only when a group's picture changed, and through its ``photo`` property."""
+    return _call("MessageService", id=42, peer_id=_call("PeerChannel", 3), action=action, **extra)
+
+
 def _location():
     return types.InputPeerPhotoFileLocation(peer=types.InputPeerUser(1, 2), photo_id=3, big=True)
 
@@ -292,14 +319,33 @@ _NOT_BYTES = [
     (None, ("downloads", "download-media", "--message", _media(None), "--file", "out.bin")),
     ("", ("downloads", "download-media", "--kwargs-json", json.dumps({
         "message": _call("MessageMediaDocument", document=_document(""))}))),
-    # The media under what telethon unwraps: a message, and a web page.
+    ("", ("downloads", "download-media", "--message", json.dumps(_message(_call(
+        "MessageMediaDocument", document=_document("")))), "--file", "out.bin")),
+    # The document or photo under what `download_media` unwraps: a message (a
+    # service message too) and a web page, one inside the other as well. Issue
+    # #45: the web page inside the message was not unwrapped, and its reference
+    # went out unchecked. The document or photo itself too.
+    ("", ("downloads", "download-media", "--message", json.dumps(_document("")), "--file", "out.bin")),
+    (None, ("downloads", "download-media", "--message", json.dumps(_photo(None)), "--file", "out.bin")),
+    ("", ("downloads", "download-media", "--message", json.dumps(_web_page(document=_document(""))), "--file", "out.bin")),
+    ("", ("downloads", "download-media", "--message", json.dumps(_web_page(photo=_photo(""))), "--file", "out.bin")),
     ("", ("downloads", "download-media", "--message", json.dumps(_call(
-        "Message", id=42, peer_id=_call("PeerUser", 7),
-        media=_call("MessageMediaDocument", document=_document("")))), "--file", "out.bin")),
+        "MessageMediaPhoto", photo=_photo(""))), "--file", "out.bin")),
+    ("", ("downloads", "download-media", "--message",
+          json.dumps(_message(_web_page(document=_document("")))), "--file", "out.bin")),
+    ("00ff", ("downloads", "download-media", "--message",
+              json.dumps(_message(_web_page(photo=_photo("00ff")))), "--file", "out.bin")),
+    ("", ("downloads", "download-media", "--kwargs-json", json.dumps({
+        "message": _message(_web_page(document=_document(""))), "file": "out.bin"}))),
+    ("", ("downloads", "download-media", "--message", json.dumps(_service_message(
+        _call("MessageActionChatEditPhoto", photo=_photo("")))), "--file", "out.bin")),
+    (5, ("downloads", "download-media", "--args-json", json.dumps([
+        _service_message(_call("MessageActionChatEditPhoto", photo=_photo(5))), "out.bin"]))),
+    # A photo with a video size and no still one: `download_media` builds its
+    # location itself, where `utils._get_file_info` cannot.
     ("", ("downloads", "download-media", "--message", json.dumps(_call(
-        "MessageMediaWebPage", webpage=_call(
-            "WebPage", id=1, url="https://example.org", display_url="example.org", hash=2,
-            document=_document("")))), "--file", "out.bin")),
+        "MessageMediaPhoto", photo=_photo("", sizes=[], video_sizes=[
+            _call("VideoSize", type="u", w=1, h=1, size=4)]))), "--file", "out.bin")),
 ]
 
 
@@ -395,6 +441,43 @@ def test_the_media_is_given_as_a_call_in_developer_mode_and_its_reference_reache
     assert (code, captured.err) == (0, "")
     assert saved.name.startswith("document_") and saved.suffix == ".pdf"
     assert saved.read_bytes() == b"ABCD"
+
+
+def test_a_web_page_downloads_with_a_reference_that_is_bytes_and_one_without_media_answers_none(
+        monkeypatch, project_root, transport, capsys):
+    """The shapes the reference is read through (issue #45): a document or a
+    photo of a web page, under a message, or the photo a service message
+    changed a group's picture to, still downloads; a web page with no document
+    and no photo, or whose page was not fetched, answers what it did,
+    telethon's ``None`` with no request."""
+    _developer_mode(project_root)
+    _script(transport, b"ABCD")
+
+    for media in (_web_page(document=_document(FROM_HEX)), _web_page(photo=_photo(FROM_HEX)),
+                  _message(_web_page(document=_document(FROM_HEX))),
+                  _service_message(_call("MessageActionChatEditPhoto", photo=_photo(FROM_HEX))),
+                  # The photo of a photo media comes before the one of the action.
+                  _service_message(_call("MessageActionChatEditPhoto", photo=_photo("")),
+                                   media=_call("MessageMediaPhoto", photo=_photo(FROM_HEX)))):
+        code, captured = _run(
+            monkeypatch, capsys, "downloads", "download-media",
+            "--message", json.dumps(media), "--file", "page.bin")
+        assert (code, captured.err, json.loads(captured.out)) == (0, "", "page.bin")
+        assert (Path.cwd() / "page.bin").read_bytes() == b"ABCD"
+
+    assert len(transport.requests) == 5
+    assert all(isinstance(request, GetFileRequest) for request in transport.requests)
+    assert all(request.location.file_reference == b"\x00\xff" for request in transport.requests)
+
+    for media in (_web_page(), _call("MessageMediaWebPage", webpage=_call("WebPageEmpty", id=1)),
+                  _message(_web_page()),
+                  # Another action is no download, whatever media it is given.
+                  _service_message(_call("MessageActionPinMessage"),
+                                   media=_call("MessageMediaPhoto", photo=_photo("")))):
+        code, captured = _run(monkeypatch, capsys, "downloads", "download-media", "--message", json.dumps(media))
+        assert (code, captured.err, json.loads(captured.out)) == (0, "", None)
+
+    assert len(transport.requests) == 5
 
 
 def test_a_bot_api_file_id_is_the_other_way_to_name_the_media(monkeypatch, transport, capsys):

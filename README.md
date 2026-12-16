@@ -547,7 +547,10 @@ developer mode, `download-file` and `iter-download` have no usable location
 for such a document or photo, and neither does the `$call` form of
 `download-media --message`.** A reference that is not bytes (the text `""`,
 `null`, a number) is refused with exit code `2` before a client exists:
-telethon sends it unchecked, after the output file was opened.
+telethon sends it unchecked, after the output file was opened. That holds
+wherever the document or photo sits: in the media itself, in a message, in
+the web page of a message, or as the photo a service message changed a
+group's picture to.
 
 ```bash
 telethon-cli downloads download-file --input-location '{"$call": {"path": "telethon.tl.types.InputDocumentFileLocation", "kwargs": {"id": 123, "access_hash": 456, "file_reference": {"$call": {"path": "builtins.bytes.fromhex", "args": ["…"]}}, "thumb_size": ""}}}' --file report.pdf
