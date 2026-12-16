@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import getpass
 import inspect
+import mimetypes
 import os
 import re
 from pathlib import Path
@@ -177,9 +178,9 @@ def _refuse_upstream_gap(method, kwargs):
 # client/uploads.py). tests/test_send_guards.py and tests/test_dropped_flags_rest.py
 # hold every row to the real methods on a scripted sender, so a telethon that
 # starts forwarding a field turns its entry red. A flag set to a value other
-# than its default, whose parameter is listed for the row of the call
-# (`_row_of`), is refused before a client exists: sending while silently
-# dropping `--noforwards` would promise protection that was never requested.
+# than its default that the call does not read (`_dropped_of`) is refused
+# before a client exists: sending while silently dropping `--noforwards` would
+# promise protection that was never requested.
 #
 # The sets are named by what leaves the flags out.
 
@@ -193,13 +194,15 @@ _SWALLOWED_BY_SEND_FILE = (
 _READ_IN_THE_FILE_BRANCH = (
     "attributes", "thumb", "force_document", "supports_streaming", "nosound_video",
 )
-# Only a file uploaded in this call takes these. An http URL, a Bot API file id
-# and a media object that is already on Telegram go into the request as they
-# are; `force_document` still tells an image URL from a document.
-_OF_AN_UPLOADED_FILE = (
-    "mime_type", "file_size", "attributes", "thumb", "voice_note", "video_note",
-    "supports_streaming", "nosound_video", "progress_callback",
+# A photo uploaded in this call goes out as the photo alone: of the options of
+# an upload it takes only its size and its progress.
+_OF_AN_UPLOADED_PHOTO = (
+    "mime_type", "attributes", "thumb", "voice_note", "video_note",
+    "supports_streaming", "nosound_video",
 )
+# An http URL, a Bot API file id and a media object that is already on
+# Telegram go into the request as it is: nothing is uploaded, nothing is read.
+_OF_A_FILE_NOT_UPLOADED = _OF_AN_UPLOADED_PHOTO + ("file_size", "progress_callback")
 # The album branch of `send_file` forwards none of the single-file options.
 _NOT_IN_AN_ALBUM = (
     "mime_type", "file_size", "attributes", "thumb", "allow_cache", "voice_note",
@@ -212,6 +215,8 @@ _OF_A_MESSAGE_OBJECT = ("parse_mode", "formatting_entities")
 
 _WITHOUT_A_FILE = ("invert_media", "quick_reply_shortcut") + _READ_IN_THE_FILE_BRANCH
 
+# The rows that read no file: a text message, or a Message object as the
+# message. A file or an album is read call by call (`_dropped_of`).
 _DROPPED_FLAGS = {
     "send_message": {
         "text": ("without a file", _WITHOUT_A_FILE),
@@ -224,37 +229,8 @@ _DROPPED_FLAGS = {
                          _WITHOUT_A_FILE + _OF_A_MESSAGE_OBJECT),
         "message-webpage": ("with a Message that carries a web page",
                             _WITHOUT_A_FILE + _OF_A_MESSAGE_OBJECT + ("link_preview",)),
-        # A single file uploaded in this call is the branch with no row.
-        "file-url": (
-            "with a file that is an http URL",
-            _SWALLOWED_BY_SEND_FILE + ("attributes", "thumb", "supports_streaming", "nosound_video")),
-        "file-existing": (
-            "with a file that is already on Telegram (a Bot API file id or a media object)",
-            _SWALLOWED_BY_SEND_FILE + _READ_IN_THE_FILE_BRANCH),
-        "album": ("with an album (a list of files)", _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE),
-        "album-not-uploaded": (
-            "with an album (a list of files) in which nothing is uploaded",
-            _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE + ("supports_streaming",)),
-        "album-existing": (
-            "with an album (a list of files) of files that are already on Telegram",
-            _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE
-            + ("supports_streaming", "force_document")),
     },
-    "send_file": {
-        # A single file uploaded in this call is the branch with no row: every
-        # named parameter of it reaches the request.
-        "file-url": ("with a file that is an http URL", _OF_AN_UPLOADED_FILE),
-        "file-existing": (
-            "with a file that is already on Telegram (a Bot API file id or a media object)",
-            _OF_AN_UPLOADED_FILE + ("force_document",)),
-        "album": ("with an album (a list of files)", _NOT_IN_AN_ALBUM),
-        "album-not-uploaded": (
-            "with an album (a list of files) in which nothing is uploaded",
-            _NOT_IN_AN_ALBUM + ("supports_streaming", "progress_callback")),
-        "album-existing": (
-            "with an album (a list of files) of files that are already on Telegram",
-            _NOT_IN_AN_ALBUM + ("supports_streaming", "progress_callback", "force_document")),
-    },
+    "send_file": {},
 }
 
 
@@ -269,46 +245,114 @@ def _send_branch(bound):
     return "message" if isinstance(bound.arguments.get("message"), types.Message) else "text"
 
 
-def _file_kind(file):
+def _file_kind(file, force_document=False):
     """How ``send_file`` sends ``file``, read as its ``_file_to_media`` reads
-    it: ``upload`` (from this machine), ``url`` (an http URL Telegram fetches),
-    or ``existing`` (a Bot API file id, or a media object that is already on
-    Telegram, which goes into the request as it is). A name that is none of
-    these is no file to telethon either: it refuses it itself, so it reads as
-    an upload, of which nothing is dropped."""
+    it. Uploaded in this call it is a ``photo`` (an image, unless it is forced
+    into a document), a ``video`` (by its name) or a ``document``. Otherwise it
+    is an ``url`` (an http URL Telegram fetches), or ``existing``: a Bot API
+    file id, or a media object that is already on Telegram, which goes into
+    the request as it is. A name that is none of these is no file to telethon
+    either: it refuses it itself, so it reads as a document, of which little
+    is dropped."""
     if isinstance(file, Path):
         file = str(file.absolute())
     if (not isinstance(file, (str, bytes, types.InputFile, types.InputFileBig))
             and not hasattr(file, "read")):
         return "existing"
-    if not isinstance(file, str) or os.path.isfile(file):
-        return "upload"
-    if re.match("https?://", file):
-        return "url"
-    return "existing" if telethon.utils.resolve_bot_file_id(file) else "upload"
+    if isinstance(file, str) and not os.path.isfile(file):
+        if re.match("https?://", file):
+            return "url"
+        if telethon.utils.resolve_bot_file_id(file):
+            return "existing"
+    if not force_document and telethon.utils.is_image(file):
+        return "photo"
+    if not force_document and telethon.utils.is_video(file):
+        return "video"
+    return "document"
 
 
-def _row_of(bound):
-    """The row of ``_DROPPED_FLAGS`` for the call ``bound`` describes, finer
-    than ``_send_branch``: a file or an album by how each of its files reaches
-    Telegram (nothing uploaded here: ``-not-uploaded`` for an album, ``-url``
-    for one file; all of them already on Telegram: ``-existing``), a Message
-    by what it carries."""
+def _is_video_mime(file, given):
+    """Whether ``send_file`` sends an uploaded document with ``nosound_video``:
+    under a video mime type, the one it was given, else the one guessed from
+    the file's name, as ``get_attributes`` reads it."""
+    name = file if isinstance(file, str) else getattr(file, "name", "unnamed")
+    guessed = given or mimetypes.guess_type(name)[0]
+    return bool(guessed) and guessed.startswith("video/")
+
+
+def _dropped_of_files(command, bound):
+    """What ``send_file`` leaves out for the file or the album the call
+    ``bound`` describes: (a label for the message, the names of the flags).
+
+    A document uploaded in this call takes every option of an upload but the
+    video ones: ``video_note`` and ``supports_streaming`` only as a video that
+    is not forced into a document, ``nosound_video`` only under a video mime
+    type. An album forwards none of the single-file options; it takes
+    ``supports_streaming`` when one of its files is such a video, the progress
+    callback when one is uploaded here, and ``force_document`` when one is not
+    already on Telegram."""
+    file = bound.arguments["file"]
+    album = telethon.utils.is_list_like(file)
+    forced = bool(bound.arguments.get("force_document"))
+    kinds = [_file_kind(item, forced) for item in (file if album else [file])]
+
+    if not album:
+        (kind,) = kinds
+        if kind in ("photo", "video", "document"):
+            unread = set(_OF_AN_UPLOADED_PHOTO) if kind == "photo" else set()
+            if kind != "video":
+                unread |= {"video_note", "supports_streaming"}
+            if not _is_video_mime(file, bound.arguments.get("mime_type")):
+                unread.add("nosound_video")
+            if kind == "photo":
+                label = "with a photo uploaded in this call"
+            elif kind == "video":
+                label = "with a video uploaded in this call under another mime type"
+            elif telethon.utils.is_video(file):
+                label = "with a video uploaded in this call as a document"
+            else:
+                label = "with a file uploaded in this call that is no video"
+        else:
+            unread = set(_OF_A_FILE_NOT_UPLOADED)
+            if kind == "existing":
+                unread.add("force_document")
+                label = "with a file that is already on Telegram (a Bot API file id or a media object)"
+            else:
+                label = "with a file that is an http URL"
+        if command.name == "send_file":
+            return label, unread
+        return label, set(_SWALLOWED_BY_SEND_FILE) | (unread & set(_READ_IN_THE_FILE_BRANCH))
+
+    uploaded = any(kind in ("photo", "video", "document") for kind in kinds)
+    names = set(_NOT_IN_AN_ALBUM if command.name == "send_file"
+                else _SWALLOWED_BY_SEND_FILE + _ALBUM_OF_SEND_MESSAGE)
+    label = "with an album (a list of files)"
+    if not uploaded:
+        label = "with an album (a list of files) in which nothing is uploaded"
+        names.add("progress_callback")
+    if "video" not in kinds:
+        names.add("supports_streaming")
+        if uploaded:
+            label = "with an album (a list of files) in which no file is a video"
+    if all(kind == "existing" for kind in kinds):
+        names.add("force_document")
+    return label, names
+
+
+def _dropped_of(command, bound):
+    """What ``command`` leaves out of the request for the call ``bound``
+    describes: (a label for the message, the names of the flags), or
+    ``(None, ())`` where every named parameter reaches the request."""
     branch = _send_branch(bound)
     if branch in ("file", "album"):
-        file = bound.arguments["file"]
-        kinds = {_file_kind(item) for item in (file if branch == "album" else [file])}
-        if "upload" in kinds:
-            return branch
-        if kinds == {"existing"}:
-            return branch + "-existing"
-        return branch + ("-not-uploaded" if branch == "album" else "-url")
+        return _dropped_of_files(command, bound)
     if branch == "message":
         media = bound.arguments["message"].media
         if not media:
-            return "message-text"
-        return "message-webpage" if isinstance(media, types.MessageMediaWebPage) else "message"
-    return branch
+            return _DROPPED_FLAGS["send_message"]["message-text"]
+        key = "message-webpage" if isinstance(media, types.MessageMediaWebPage) else "message"
+        return _DROPPED_FLAGS["send_message"][key]
+    return _DROPPED_FLAGS[command.name].get(branch, (None, ()))
 
 
 def _refuse_dropped_flags(command, args, kwargs):
@@ -335,13 +379,11 @@ def _refuse_dropped_flags(command, args, kwargs):
     branches = _DROPPED_FLAGS.get(command.name)
     if branches is None:
         return
-    branch = _row_of(bound)
-    if branch not in branches:
-        return  # a branch where every named parameter reaches the request
-    label, names = branches[branch]
+    label, names = _dropped_of(command, bound)
     set_names = [
-        name for name in names
-        if name in bound.arguments and bound.arguments[name] != signature.parameters[name].default
+        parameter for parameter in signature.parameters
+        if parameter in names and parameter in bound.arguments
+        and bound.arguments[parameter] != signature.parameters[parameter].default
     ]
     if set_names:
         flags = ", ".join("--{}".format(name.replace("_", "-")) for name in set_names)
