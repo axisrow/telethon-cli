@@ -80,7 +80,8 @@ def test_a_value_the_annotation_does_not_allow_exits_2_before_any_client(monkeyp
 
     assert code == 2
     assert call is None
-    assert "--limit must be a number, not 'abc'" in stderr
+    # A count is whole: telethon annotates `limit` as float only for `null`.
+    assert "--limit must be an integer, not 'abc'" in stderr
 
 
 def test_a_ref_in_a_flag_without_developer_mode_exits_2(monkeypatch, capsys, project_root):

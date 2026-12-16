@@ -408,11 +408,25 @@ def test_the_static_method_is_bound_like_any_other_command(offline, capsys):
     assert "missing a required argument: 'buttons'" in captured.err
     assert offline.created == []
 
-    # One argument, a list with no rows: telethon builds an empty markup out of it.
-    code, captured = _run(capsys, "build_reply_markup", "--args-json", "[[]]")
+    # One argument, bound to the first parameter: rows of buttons, a button
+    # itself brought with `$call`.
+    button = {"$call": {"path": "telethon.tl.types.KeyboardButton", "kwargs": {
+        "text": "OK", "type": {"$call": {"path": "telethon.tl.types.ButtonTypeDefault"}}}}}
+    code, captured = _run(capsys, "build_reply_markup", "--args-json", json.dumps([[button]]))
 
     assert (code, captured.err) == (0, "")
-    assert json.loads(captured.out)["_"] == "ReplyKeyboardMarkup"
+    markup = json.loads(captured.out)
+    assert markup["_"] == "ReplyKeyboardMarkup"
+    assert [item["text"] for row in markup["rows"] for item in row["buttons"]] == ["OK"]
+
+    # A list with no rows used to give an empty markup; the CLI refuses that
+    # without making a client for it (issue #36).
+    created = list(offline.created)
+    code, captured = _run(capsys, "build_reply_markup", "--args-json", "[[]]")
+
+    assert (code, captured.out) == (2, "")
+    assert offline.created == created
+    assert "must hold at least one button" in captured.err
 
 
 class _Methods:

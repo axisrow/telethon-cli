@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import datetime
 import getpass
 import inspect
 import mimetypes
@@ -7,13 +8,16 @@ import os
 import re
 from pathlib import Path
 import sys
+import typing
 from urllib.parse import unquote, urlsplit
 
 import telethon
+import telethon.hints
 from telethon import TelegramClient
 from telethon.errors import RPCError
 from telethon.tl import functions, types
 from telethon.tl.functions.messages import AddChatUserRequest, ExportChatInviteRequest
+from telethon.tl.types import SendMessageCancelAction
 
 from .config import (
     ENV_SESSION,
@@ -396,10 +400,27 @@ def _refuse_dropped_flags(command, args, kwargs):
                 command.group, command.cli_name, label, flags, telethon.__version__, flags))
 
 
-async def _maybe_await(value):
+# What a streamed iterator returns once its last item was handed over: the
+# lines are out, and there is nothing left for `app.main` to render.
+STREAMED = object()
+
+
+async def _maybe_await(value, emit=None):
     if inspect.isawaitable(value):
         value = await value
     if hasattr(value, "__aiter__"):
+        if emit is not None:
+            # Streamed (issue #56): each item is handed over as it arrives. An
+            # `emit` that fails (its reader went away) ends the read here, and
+            # the caller's `finally` still closes the client.
+            async for item in value:
+                emit(item)
+            return STREAMED
+        collect = getattr(value, "collect", None)
+        if callable(collect):
+            # telethon's own request iterator: its TotalList keeps the total
+            # the iterator reported, as `get_messages` returns it (issue #46).
+            return await collect()
         return [item async for item in value]
     return value
 
@@ -608,12 +629,14 @@ def _command_line(command):
     return "`{} {}`".format(command.group, command.cli_name)
 
 
-async def _call(namespace, client, command, method, args, kwargs):
+async def _call(namespace, client, command, method, args, kwargs, emit=None):
     """The command's method on ``client``, with what a one-shot CLI adds to
     the commands that sign in or change the account's security (issues #32,
     #33): the link of ``qr_login`` and the wait for its scan, the second
     factor of a login, the code Telegram emails for ``edit_2fa``, and
-    telethon's argument errors as ``CLIError``."""
+    telethon's argument errors as ``CLIError``. With ``emit``, an iterator
+    the method answers is handed over item by item instead of collected
+    (issue #56)."""
     if (command.name == "edit_2fa" and kwargs.get("email")
             and not callable(kwargs.get("email_code_callback"))):
         # `_refuse_unanswerable_email` made sure there is a terminal to read it from.
@@ -626,7 +649,7 @@ async def _call(namespace, client, command, method, args, kwargs):
             print(_reuse_note(kwargs["bot_token"], signed_in_as), file=sys.stderr)
     try:
         try:
-            result = await _maybe_await(method(*args, **kwargs))
+            result = await _maybe_await(method(*args, **kwargs), emit)
             if command.name == "qr_login" and callable(getattr(result, "wait", None)):
                 # `qr_login` only draws the code; the session is signed in when
                 # `wait` sees it scanned, so the command waits for that.
@@ -913,7 +936,14 @@ async def _logout_async(namespace):
 
 async def _invoke_request_with_client(namespace, request):
     if TLRequest is not None and not isinstance(request, TLRequest):
-        raise CLIError("Client invocation expects a TLRequest instance")
+        # One request per run (issue #54): `TelegramClient.__call__` also
+        # takes a list of requests; the CLI does not send one.
+        got = ("a list of {} requests".format(len(request))
+               if isinstance(request, (list, tuple))
+               else "None" if request is None else type(request).__name__)
+        raise CLIError(
+            "`call --client-invoke` sends one TLRequest per run, not {}. Run one command "
+            "per request. Nothing was sent.".format(got))
 
     client = await _authorized_client(namespace)
     try:
@@ -1059,6 +1089,119 @@ async def _write_async(namespace, operation, send):
     return result
 
 
+def _bound(command, args, kwargs):
+    """The call bound to the command's signature, or ``None`` when it does not
+    bind: the check that binds it for good reports that itself."""
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return None
+    try:
+        return signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return None
+
+
+def _are_messages(value):
+    """Message objects, one or many: telethon reads the id off each of them."""
+    items = value if isinstance(value, list) else [value]
+    return bool(items) and all(isinstance(item, _MESSAGE_OBJECTS) for item in items)
+
+
+_MESSAGE_OBJECTS = tuple(kind for kind in typing.get_args(telethon.hints.MessageIDLike) if kind is not int)
+
+
+def _read_acknowledge_max_id(command, bound, kwargs):
+    """``send_read_acknowledge`` reads the id off ``message.id``, so the integer
+    ids its own annotation and docstring admit failed on ``'int' object has no
+    attribute 'id'``, and an empty list asked for the whole chat to be read
+    (issue #42). Ids now name what to read up to: the highest of them, which is
+    what the method makes of them. An explicit ``--max-id`` keeps its priority
+    over ``--message``; ``--max-id null`` is none, so there the ids are read.
+    Message objects are telethon's own to read."""
+    if command.name != "send_read_acknowledge" or kwargs.get("max_id") is not None:
+        return
+    message = bound.arguments.get("message")
+    if message is None or _are_messages(message):
+        return
+    ids = [message] if type(message) is int else message if isinstance(message, list) else None
+    if ids is None or not ids or not all(type(item) is int for item in ids):
+        raise CLIError(
+            "--message takes integer message ids or Message objects, one kind per list and "
+            "at least one (an empty list would mark the whole chat as read). To read up to "
+            "a message, name its id with --max-id")
+    kwargs["max_id"] = max(ids)
+
+
+def _dialogs_offset_date(command, bound, kwargs):
+    """``get_dialogs`` and ``iter_dialogs`` call ``.timestamp()`` on the offset
+    date they are given, which a number does not have (issue #41): the number
+    is handed over as the date it names, Unix seconds in UTC. One outside the
+    range of a TL ``date`` is refused before any client exists."""
+    from .serialization import UNIX_TIME_PARAMETERS
+
+    if (command.name, "offset_date") not in UNIX_TIME_PARAMETERS:
+        return
+    value = bound.arguments.get("offset_date")
+    if value is None or isinstance(value, datetime.datetime):
+        return
+    try:
+        if type(value) not in (int, float) or not -(2 ** 31) <= value < 2 ** 31:
+            raise OverflowError
+        kwargs["offset_date"] = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        raise CLIError(
+            "--offset-date must be Unix time in seconds (UTC) from {} to {}, not {!r}".format(
+                datetime.datetime.fromtimestamp(-(2 ** 31), datetime.timezone.utc).date(),
+                datetime.datetime.fromtimestamp(2 ** 31 - 1, datetime.timezone.utc).date(),
+                value)) from None
+
+
+def _adapt_arguments(command, args, kwargs):
+    """Before a client exists: what telethon 1.46.0 cannot take the way the
+    flag reads it is given as what it takes, or refused if it names no date
+    and no message. ``kwargs`` is changed in place."""
+    bound = _bound(command, args, kwargs)
+    if bound is not None:
+        _read_acknowledge_max_id(command, bound, kwargs)
+        _dialogs_offset_date(command, bound, kwargs)
+
+
+def _refuse_mistyped_arguments(command, args, kwargs):
+    """Before a client exists: a value its parameter's type does not take, from
+    flags and from ``--args-json``/``--kwargs-json`` alike (issues #38 #39
+    #40), by ``serialization.check_arguments``, and one list of entities per
+    file where the call has a single file (issue #39)."""
+    from .serialization import check_arguments
+
+    signature = getattr(command, "signature", None)
+    if signature is not None:
+        check_arguments(signature, args, kwargs, command.name)
+        _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs)
+
+
+def _refuse_entities_of_an_album_for_one_file(command, signature, args, kwargs):
+    """``--formatting-entities`` of the send commands comes as a flat list for
+    one file, or as one list per file of an album, which ``send_message`` hands
+    on to ``send_file``. For a single file a nested list used to pass and to
+    fail at the wire (``TypeError``), after the client had connected: it is
+    refused here, before any client exists. The branch is the one the send
+    guards read (``_send_branch``), of the call bound as the method is
+    called, so a positional album is an album too."""
+    from .serialization import one_list_per_file
+
+    if command.name not in ("send_message", "send_file"):
+        return
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return  # a call the method cannot take is reported where it binds for good
+    if one_list_per_file(bound.arguments.get("formatting_entities")) and _send_branch(bound) != "album":
+        raise CLIError(
+            "`{} {}` takes one flat list of entities in --formatting-entities, not a list of "
+            "lists: one list per file is for an album, `--file` with several files. Nothing "
+            "was sent.".format(command.group, command.cli_name))
+
+
 def _read_set_proxy(command, args, kwargs):
     """``base set-proxy`` owns ``--proxy``: read it like the client flag of
     every other command, as a URL, and hand telethon what ``set_proxy`` takes.
@@ -1078,7 +1221,20 @@ def _read_set_proxy(command, args, kwargs):
     return url, args, dict(kwargs, proxy=proxy)
 
 
-async def _run_public_command_async(namespace, command, args, kwargs):
+async def _run_public_command_async(namespace, command, args, kwargs, emit=None):
+    # First thing in the coroutine, before anything is made: what telethon
+    # cannot take the way the flag reads it is given as what it takes.
+    _adapt_arguments(command, args, kwargs)
+    # Before anything is made: a value of a type the method does not take is
+    # refused, for flags and for `--args-json`/`--kwargs-json` alike.
+    _refuse_mistyped_arguments(command, args, kwargs)
+    static = inspect.getattr_static(telethon.TelegramClient, command.name, None)
+    if isinstance(static, staticmethod):
+        # A static method needs no client (issue #36): `buttons
+        # build-reply-markup` runs without credentials, a session or a
+        # connection.
+        _validate_call(static.__func__, args, kwargs, command.dotted_path)
+        return static.__func__(*args, **kwargs)
     proxy_url, args, kwargs = _read_set_proxy(command, args, kwargs)
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
@@ -1106,7 +1262,9 @@ async def _run_public_command_async(namespace, command, args, kwargs):
         elif command.name == "start":
             result = await _auth_start(namespace, client, command, args, kwargs)
         else:
-            result = await _call(namespace, client, command, method, args, kwargs)
+            if command.name == "edit_admin":
+                await _refuse_rights_a_normal_group_cannot_hold(client, command, args, kwargs)
+            result = await _call(namespace, client, command, method, args, kwargs, emit=emit)
         if proxy_url is not None:
             # The proxy now sits on a client that is about to be discarded, so
             # the command tries it: it connects through it and reports whether
@@ -1123,6 +1281,54 @@ async def _run_public_command_async(namespace, command, args, kwargs):
         return result
     finally:
         await _disconnect(client)
+
+
+async def _refuse_rights_a_normal_group_cannot_hold(client, command, args, kwargs):
+    """``chats edit-admin`` in a normal group: the group has only the overall
+    admin status, and telethon 1.46.0 sends that status alone there, leaving
+    every right flag out of the request. Without ``--is-admin`` it derives the
+    status from the rights and crashes on the way (``KeyError: 'change_info'``);
+    with one, it would send the opposite of what was asked (``--is-admin false
+    --pin-messages true`` removes the admin status). So the request that changes
+    the status is not made without an explicit ``--is-admin``, nor with a right
+    flag next to one: the peer has to be resolved to tell a group from a
+    supergroup, which may itself ask Telegram (a username, an id the session
+    does not know yet), so the refusal comes after the client and before that
+    request (issue #43). A supergroup keeps its rights per permission."""
+    is_admin = kwargs.get("is_admin")
+    rights = _right_flags(command, kwargs)
+    if is_admin is not None and not rights:
+        return
+    entity = args[0] if args else kwargs.get("entity")
+    if entity is None:
+        return
+    if not isinstance(await client.get_input_entity(entity), types.InputPeerChat):
+        return
+    if is_admin is None:
+        raise CLIError(
+            "`chats edit-admin` in a normal group has only the overall admin status, no right "
+            "per permission: a permission flag would either fail or make the user a full "
+            "admin. Say which it is: --is-admin true (admin with every right) or --is-admin "
+            "false. Nothing was changed.")
+    raise CLIError(
+        "`chats edit-admin` in a normal group has only the overall admin status: telethon would "
+        "leave {} out of the request and send --is-admin {} alone, which {}. Drop the right "
+        "flags, or grant them in a supergroup. Nothing was changed.".format(
+            ", ".join(rights), "true" if is_admin else "false",
+            "makes the user an admin with every right" if is_admin else "removes the admin status"))
+
+
+def _right_flags(command, kwargs):
+    """The flags ``edit_admin`` was given besides ``entity``, ``user`` and
+    ``--is-admin``, by the method's own signature, set to something. They are
+    all keyword-only, so they are in ``kwargs`` however they were given."""
+    signature = getattr(command, "signature", None)
+    if signature is None:
+        return []
+    return ["--{}".format(name.replace("_", "-"))
+            for name, value in kwargs.items()
+            if name in signature.parameters and name not in ("entity", "user", "is_admin")
+            and value is not None]
 
 
 def _default_get_messages_limit(command, args, kwargs):
@@ -1275,7 +1481,7 @@ def _refuse_unusable_download_arguments(command, args, kwargs):
             .format(command_line, telethon.__version__))
 
 
-def run_public_command(namespace, command, args, kwargs):
+def run_public_command(namespace, command, args, kwargs, emit=None):
     # Before a client exists: a call the method cannot take, a branch telethon
     # cannot run, and a flag it would silently drop must neither connect nor
     # send. The binding comes first (issue #52), so the guards below read a
@@ -1283,6 +1489,10 @@ def run_public_command(namespace, command, args, kwargs):
     signature = getattr(command, "signature", None)
     if signature is not None:
         _bind_arguments(signature, args, kwargs, command.dotted_path)
+    _refuse_in_one_run(command, args, kwargs)
+    if command.name == "end_takeout":
+        _refuse_without_takeout(namespace)
+        _refuse_lost_takeout_result(command, args, kwargs)
     _refuse_upstream_gap(command.name, kwargs)
     _refuse_dropped_flags(command, args, kwargs)
     # A sign-in step that lacks what it needs must not connect either (issue #33).
@@ -1290,7 +1500,7 @@ def run_public_command(namespace, command, args, kwargs):
     _refuse_unanswerable_email(command, kwargs)
     _default_get_messages_limit(command, args, kwargs)
     _refuse_unusable_download_arguments(command, args, kwargs)
-    return _run(_run_public_command_async(namespace, command, args, kwargs))
+    return _run(_run_public_command_async(namespace, command, args, kwargs, emit))
 
 
 def run_project_call(namespace, target, *, method_name=None, init_args=None,
@@ -1334,3 +1544,94 @@ def run_project_call(namespace, target, *, method_name=None, init_args=None,
     if args or kwargs or init_args or init_kwargs or method_name:
         raise CLIError("Target '{}' is not callable".format(target))
     return target
+
+
+# --- what one run cannot do (issues #47, #48, #49) ----------------------------
+#
+# Each refusal below runs before a client exists: nothing connects, so nothing
+# is sent. `registry.ONE_SHOT_NOTES` says of the command what it cannot do,
+# `--help` and the registry show that, and the refusal repeats it.
+
+
+def _cancels(action):
+    """Whether ``chats action`` got the one action that is a single request
+    (telethon's `ChatMethods.action`): the word `cancel`, in any case, or the
+    ``SendMessageCancelAction`` object."""
+    if isinstance(action, SendMessageCancelAction):
+        return True
+    return isinstance(action, str) and action.lower() == "cancel"
+
+
+def _refuse_in_one_run(command, args, kwargs):
+    """Refuses a command whose method needs a program that stays alive, where
+    a run that answered "done" would have been untrue. A registry note that
+    starts with "refused" is this refusal, with the same reason; `chats
+    action` is refused for every action but `cancel`, whose context manager
+    would never be entered: unentered, it sends nothing, and a serialized
+    context is no action shown."""
+    label = " ".join(
+        part for part in (getattr(command, "group", ""), command.name.replace("_", "-")) if part)
+    note = getattr(command, "note", "")
+    if note.startswith("refused: "):
+        raise CLIError(
+            "`{}` cannot run in a process that runs one command and exits: {}. "
+            "Nothing was sent.".format(label, note[len("refused: "):]))
+
+    if command.name == "action":
+        action = kwargs.get("action", args[1] if len(args) > 1 else None)
+        if action is not None and not _cancels(action):
+            raise CLIError(
+                "`{}` cannot show the action {!r} in a process that runs one command and "
+                "exits: any other action is a context manager that repeats "
+                "messages.SetTypingRequest every `--delay` seconds while a program does its "
+                "work, and cancels the action on exit. Nothing was sent. `--action cancel` "
+                "is the one action that runs: it is a single request.".format(label, action))
+
+
+def _refuse_without_takeout(namespace):
+    """``account end-takeout`` finishes the takeout session the session file
+    holds. Without one there is nothing to finish: telethon would invoke the
+    client with ``None`` and fail with a TypeError. Read on a client that
+    never connects."""
+    if create_client(namespace).session.takeout_id is None:
+        raise CLIError(
+            "`account end-takeout` has no takeout session to finish: the session holds none. "
+            "A takeout export runs inside a `with` block of a program that stays alive, "
+            "which one command is not. Nothing was sent.")
+
+
+class _ClientStandIn:
+    """Takes any attribute, as a client does."""
+
+
+def _takeout_result_is_kept():
+    """Whether the installed telethon passes the result ``end-takeout`` is
+    given on to Telegram. 1.46.0 does not: ``takeout.success = False`` lands
+    on the client behind the takeout proxy, the proxy keeps no result, and the
+    session is finished as a success. Read from the installed build, so the
+    refusal that uses it retires with a telethon that keeps it."""
+    # ponytail: reads telethon's private `_TakeoutClient`; a build that
+    # renames it is not known to lose the result, and is not refused.
+    proxy_class = getattr(getattr(getattr(telethon, "client", None), "account", None), "_TakeoutClient", None)
+    if proxy_class is None:
+        return True
+    stand_in = _ClientStandIn()
+    try:
+        proxy = proxy_class(True, stand_in, None)
+        proxy.success = False
+    except (AttributeError, TypeError):
+        return True
+    return proxy.success is False and not hasattr(stand_in, "success")
+
+
+def _refuse_lost_takeout_result(command, args, kwargs):
+    """Refuses ``account end-takeout --success false`` where the installed
+    telethon would send Telegram the opposite."""
+    success = kwargs.get("success", args[0] if args else None)
+    if success is False and not _takeout_result_is_kept():
+        raise CLIError(
+            "`account end-takeout --success false` cannot run with the installed telethon {}: "
+            "`end_takeout(success=False)` sends Telegram success=true and finishes the takeout "
+            "session as a success, the opposite of what was asked. Nothing was sent. "
+            "`--success true` runs; finish an unsuccessful export from a telethon that keeps "
+            "the result.".format(telethon.__version__))
