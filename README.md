@@ -171,7 +171,12 @@ telethon-cli login
 telethon-cli users get-me --output json
 ```
 
-To remove the saved session and force a fresh login next time:
+To remove the saved session and force a fresh login next time. The session
+file carries the `--session` name with `.session` appended, unless the name
+already ends with it (Telethon's own rule, so `--session with.dot` is the file
+`with.dot.session`), and `logout` removes exactly that file and its
+`-journal`, `-shm` and `-wal` companions, whatever dots are in the name or its
+directory. A neighbouring file of another name is never touched:
 
 ```bash
 telethon-cli logout
@@ -696,7 +701,9 @@ do what their Telethon method does in a program that stays alive. They stay,
 for the one-to-one coverage, and `--help` says so next to them.
 
 - `base is-connected` connects with the current settings and answers for real:
-  `false` means the connection could not be made.
+  `false` means the connection could not be made; the reason is printed on
+  stderr, and the exit code is `0` because `false` is the answer. A setting the
+  CLI refuses, such as an invalid `--proxy` URL, still exits with `2`.
 - `base set-proxy --proxy <url>` takes a proxy URL like the `--proxy` flag of
   the other commands, applies it and connects through it, to tell whether it
   works:

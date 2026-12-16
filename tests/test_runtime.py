@@ -641,13 +641,21 @@ def test_failed_connect_keeps_the_saved_update_state(monkeypatch, tmp_path, meth
 
     monkeypatch.setattr(TelegramClient, "connect", refuse_connect)
 
-    with pytest.raises(OSError, match="the network is down"):
-        runtime.run_public_command(
+    def run():
+        return runtime.run_public_command(
             _namespace(api_id=100, api_hash="hash", session=str(session)),
             _command(method, "telethon.client.telegrambaseclient.TelegramBaseClient." + method),
             [],
             {},
         )
+
+    if method == "is_connected":
+        # `false` is the command's answer for a connection that could not be
+        # made (issue #28), and the guard still runs under it.
+        assert run() is False
+    else:
+        with pytest.raises(OSError, match="the network is down"):
+            run()
 
     assert _saved_update_state(session) == (122, 3, 17)
 

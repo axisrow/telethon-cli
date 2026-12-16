@@ -301,13 +301,19 @@ def _run(value):
     return value
 
 
+def _session_db_path(session):
+    """The file telethon opens for a session given as text: ``SQLiteSession``
+    appends ``.session`` unless the name already ends with it, so any other
+    dot is part of the name — ``with.dot`` is ``with.dot.session``. Found, and
+    removed, by no other rule (issue #51)."""
+    name = str(session)
+    if not name.endswith(".session"):
+        name += ".session"
+    return Path(name)
+
+
 def _session_exists(session):
-    session_path = Path(session)
-    if session_path.exists():
-        return True
-    if session_path.suffix:
-        return False
-    return session_path.with_suffix(".session").exists()
+    return _session_db_path(session).exists()
 
 
 def _ensure_session_directory(session):
@@ -319,8 +325,7 @@ def _ensure_session_directory(session):
 
 
 def _session_file_paths(session):
-    session_path = Path(session)
-    db_path = session_path if session_path.suffix else session_path.with_suffix(".session")
+    db_path = _session_db_path(session)
     return (
         db_path,
         Path(str(db_path) + "-journal"),
@@ -965,7 +970,16 @@ async def _run_public_command_async(namespace, command, args, kwargs):
     if command.name in NO_AUTO_CONNECT_METHODS:
         client = create_client(namespace)
     elif command.name in CONNECT_FIRST_METHODS:
-        client = await _connected_client(namespace)
+        try:
+            client = await _connected_client(namespace)
+        except Exception as exc:
+            if command.name != "is_connected" or isinstance(exc, CLIError):
+                raise
+            # README: `base is-connected` "answers for real: `false` means the
+            # connection could not be made". The failed client was already
+            # released by `_connected_client` (issue #28).
+            print("Could not connect: {}".format(_describe(exc)), file=sys.stderr)
+            return False
     else:
         client = await _authorized_client(namespace)
 
@@ -986,7 +1000,8 @@ async def _run_public_command_async(namespace, command, args, kwargs):
             # that worked.
             try:
                 await client.connect()
-                connected = await client.is_connected()
+                # A plain method in telethon 1.46.0, not a coroutine.
+                connected = await _maybe_await(client.is_connected())
             except Exception as exc:
                 raise CLIError(
                     "Could not connect through {}: {}".format(mask_proxy(proxy_url), _describe(exc))
