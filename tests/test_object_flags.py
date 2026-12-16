@@ -44,6 +44,15 @@ CHANNEL = {"me": types.InputPeerChannel(4, 5)}
 FORWARD = ("messages", "forward-messages", "--entity", "me", "--messages", "9", "--from-peer", "me")
 
 
+def _document(tmp_path):
+    """A local file, which telethon uploads as a document that takes
+    attributes. A dice is media already on Telegram and takes none: with one,
+    `--attributes` is refused before a client exists (issue #29)."""
+    path = tmp_path / "a.mp3"
+    path.write_bytes(b"x")
+    return str(path)
+
+
 def _sent():
     return types.Updates(updates=[], users=[], chats=[], date=DATE, seq=0)
 
@@ -153,7 +162,7 @@ def test_telethon_tries_to_instantiate_a_filter_of_the_other_family():
          "--geo-point", '{"lat": 1, "long": 1}', "TypeInputGeoPoint"),
         ("messages", "send-message", (),
          "--formatting-entities", '[{"offset": 0, "length": 1}]', "TypeMessageEntity"),
-        ("messages", "send-message", ("--file", DICE),
+        ("messages", "send-message", lambda tmp_path: ("--file", _document(tmp_path)),
          "--attributes", '[{"file_name": "a.txt"}]', "TypeDocumentAttribute"),
         ("messages", "forward-messages", ("--messages", "[1]", "--from-peer", "from"),
          "--reply-to", "9", "TypeInputReplyTo"),
@@ -165,7 +174,8 @@ def test_telethon_tries_to_instantiate_a_filter_of_the_other_family():
     ids=["geo_point", "formatting_entities", "attributes", "reply_to", "suggested_post", "quick_reply"],
 )
 def test_a_raw_value_for_an_object_is_refused_before_the_client_with_a_working_call(
-        monkeypatch, transport, capsys, group, name, before, flag, raw, alias):
+        monkeypatch, transport, capsys, tmp_path, group, name, before, flag, raw, alias):
+    before = before(tmp_path) if callable(before) else before
     code, captured = _run(monkeypatch, capsys, group, name, "--entity", "me", *before, flag, raw)
 
     assert (code, transport.created, transport.requests) == (2, [], []), captured.err
@@ -381,18 +391,32 @@ def test_help_names_both_forms_of_the_entities_with_an_example_each(group, name)
     assert "one list per file" not in _help("messages", "edit-message")
 
 
-def test_the_document_attribute_example_is_taken(monkeypatch, transport, capsys):
-    """Dice carry no attributes of their own: what is checked is that the call
-    is taken, and that the request serializes."""
+def test_the_document_attribute_example_is_taken(monkeypatch, transport, capsys, tmp_path):
+    """An uploaded document takes attributes: the call is taken, and the part
+    and the message serialize."""
     transport.input_peers = SELF
+    transport.answers = [True, _sent()]
+
+    code, captured = _run(
+        monkeypatch, capsys, "messages", "send-message", "--entity", "me", "--message", "x",
+        "--file", _document(tmp_path), "--attributes", CALL_EXAMPLES["TypeDocumentAttribute"])
+
+    assert (code, captured.err) == (0, "")
+    assert len(_serialized(transport)) == 2
+
+
+def test_a_dice_takes_no_attributes_and_the_guard_names_the_flag(monkeypatch, transport, capsys):
+    """A dice is media already on Telegram: telethon would leave `--attributes`
+    out of the request, so the call is refused before a client exists and the
+    flag is named (issue #29)."""
     transport.answers = [_sent()]
 
     code, captured = _run(
         monkeypatch, capsys, "messages", "send-message", "--entity", "me", "--message", "x",
         "--file", DICE, "--attributes", CALL_EXAMPLES["TypeDocumentAttribute"])
 
-    assert (code, captured.err) == (0, "")
-    assert len(_serialized(transport)) == 1
+    assert (code, transport.created, transport.requests) == (2, [], [])
+    assert "--attributes" in captured.err
 
 
 def test_the_reply_to_example_reaches_a_forwarded_message(monkeypatch, transport, capsys):
