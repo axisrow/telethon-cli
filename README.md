@@ -858,15 +858,36 @@ The second command answers with the exported link (abridged):
   another Telegram client; `--entity` with `--folder` is not affected. The
   check is made against the installed Telethon, so it goes away by itself
   with a build that has the request.
-- A `types.Message` that carries media, given as `messages send-message
-  --message` (it takes a `$call`), is resent through `send_file`: Telethon
-  1.46.0 leaves `--noforwards`, `--clear-draft` and the other flags of the
-  `--file` branch out of that request, and `--attributes`, `--thumb`,
-  `--force-document`, `--supports-streaming` and `--nosound-video`, which only
-  the `--file` branch reads, go nowhere: a photo that already exists is resent
-  as a photo whatever `--force-document` says. The CLI refuses it with exit
-  code `2` before a client exists and names the flags, like the next bullet.
-  A Message without media goes to the text request and is not refused.
+- A file that is not uploaded in this call — an http URL, a Bot API file id
+  or a media object that is already on Telegram, given to `uploads send-file
+  --file` or `messages send-message --file` — goes into the request as it is.
+  Telethon 1.46.0 takes none of the options of an upload for it: `--voice-note`,
+  `--video-note`, `--supports-streaming`, `--mime-type`, `--file-size`,
+  `--attributes`, `--thumb` and `--nosound-video` go nowhere, and so does
+  `--force-document` for a file that is already on Telegram.
+- A file uploaded in this call does not take every option either. A photo
+  (`.png`, `.jpg`) goes out as the photo alone: it takes its size and its
+  progress, but `--mime-type`, `--attributes`, `--thumb`, `--voice-note`,
+  `--video-note`, `--supports-streaming` and `--nosound-video` go nowhere. A
+  document takes `--voice-note` always, `--video-note` and `--supports-streaming`
+  only as a video by its name that is not forced into a document, and
+  `--nosound-video` only under a video mime type. An album takes
+  `--supports-streaming` only when one of its files is sent as such a video,
+  its progress callback only when one is uploaded here, and `--force-document`
+  only when one is not already on Telegram.
+- The CLI refuses such a command with exit code `2` before a client exists and
+  names the flags. Not refused, because Telethon honours them: an image URL
+  with `--force-document` (it becomes a document), an uploaded video with the
+  video options, an uploaded document with `--voice-note`, and an album with
+  an uploaded video and `--supports-streaming`.
+- A `types.Message` object, given as `messages send-message --message` (it
+  takes a `$call`), is sent with its own text and entities: `--parse-mode` and
+  `--formatting-entities` never reach it, nor does `--link-preview false` when
+  it carries a web page. One that carries other media is resent through
+  `send_file`, which leaves `--noforwards`, `--clear-draft` and the other flags
+  of the `--file` branch out of that request. The CLI refuses it with exit code
+  `2` before a client exists and names the flags, like the next bullet. One
+  without media goes to the text request, which keeps `--noforwards`.
 - Telethon 1.46.0 accepts some `messages send-message` and `uploads send-file`
   flags but silently leaves them out of the request it sends: with `--file`,
   `send_message` forwards only part of its parameters to `send_file`, whose
