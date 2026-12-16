@@ -1379,15 +1379,16 @@ MEDIA_FORM = (
     '"mime_type": "<mime type>", "size": <size>, "dc_id": <dc id>, "attributes": []}}}}}}')
 
 
-def _refuse_unusable_file_reference(command_line, flag, location, form):
+def _refuse_unusable_file_reference(command_line, flag, holder, form):
     """A file reference is bytes, and telethon sends any other kind unchecked
     (PR #61 review): the request goes out and fails on the reference, after
-    ``download_file`` has opened the output file. A location without one, a
-    profile photo's, is fine; empty bytes are too, which is what telethon
-    builds from a Bot API file id."""
-    if not hasattr(location, "file_reference"):
+    ``download_file`` has opened the output file. ``holder`` is what carries
+    it: the location, or the document or photo telethon builds the location
+    from. A location without one, a profile photo's, is fine; empty bytes are
+    too, which is what telethon builds from a Bot API file id."""
+    if not hasattr(holder, "file_reference"):
         return
-    reference = location.file_reference
+    reference = holder.file_reference
     if isinstance(reference, bytes):
         return
     raise CLIError(
@@ -1401,6 +1402,32 @@ def _refuse_unusable_file_reference(command_line, flag, location, form):
         .format(command_line, flag, reference, flag, form))
 
 
+def _document_or_photo_of(media):
+    """The document or photo ``download_media`` builds its file location from,
+    unwrapped as the method unwraps it; whatever holds no file comes back as
+    it is. The reference is read off this, not off a location made by
+    ``utils._get_file_info``, which sees less than the method does (issue
+    #45): not the web page inside a message, not the photo a service message
+    changed a group's picture to, and no location at all for a photo with a
+    video size only. Each of the three went out unchecked."""
+    if isinstance(media, types.Message):
+        media = media.media
+    if isinstance(media, types.MessageService) and isinstance(
+            media.action, types.MessageActionChatEditPhoto):
+        # The method reads it through this property, which gives the photo of
+        # a photo media of the service message before the one of its action.
+        media = media.photo
+    if isinstance(media, types.MessageMediaWebPage) and isinstance(media.webpage, types.WebPage):
+        # What `download_media` downloads from a webpage: its document or
+        # photo. A web document has no file location.
+        media = media.webpage.document or media.webpage.photo
+    if isinstance(media, types.MessageMediaPhoto):
+        media = media.photo
+    elif isinstance(media, types.MessageMediaDocument):
+        media = media.document
+    return media
+
+
 def _refuse_unusable_download_arguments(command, args, kwargs):
     """Before a client exists: refuses what the download methods cannot work
     with, for the flags and for the JSON arguments alike (issue #45).
@@ -1408,10 +1435,12 @@ def _refuse_unusable_download_arguments(command, args, kwargs):
     ``download_file`` and ``iter_download`` read a file location, which no
     text is (a path is not one), and ``download_file`` opens the output file
     before it looks at the location, so a wrong one emptied the file it was
-    given. The location, and the media of ``download_media``, carry a file
-    reference that telethon sends unchecked unless it is bytes
-    (``_refuse_unusable_file_reference``). ``download_media`` reads text as a
-    Bot API file id and answers ``None`` for what it does not know, without a
+    given. The location, and the document or photo the media of
+    ``download_media`` holds, carry a file reference that telethon sends
+    unchecked unless it is bytes (``_refuse_unusable_file_reference``); the
+    media is unwrapped as the method unwraps it (``_document_or_photo_of``).
+    ``download_media`` reads text as a Bot API file id and answers ``None`` for
+    what it does not know, without a
     request: ``--message 42`` was a silent ``null``. ``iter_download --limit
     0`` makes telethon 1.46.0 divide by zero before its first request.
     tests/test_downloads.py holds each to the real method, so a telethon that
@@ -1461,17 +1490,8 @@ def _refuse_unusable_download_arguments(command, args, kwargs):
                 "bytes, which a $call carries in developer mode only. Without developer mode, "
                 "a Bot API file id is the way (README, \"Downloads\")."
                 .format(command_line, message, MEDIA_FORM))
-        if isinstance(media, types.MessageMediaWebPage) and isinstance(media.webpage, types.WebPage):
-            # What `download_media` downloads from a webpage: its photo. A web
-            # document has no file location.
-            media = media.webpage.document or media.webpage.photo
-        try:
-            location = _FILE_INFO(media).location
-        except Exception:
-            # A media telethon serves with no file location: a contact, a
-            # photo size kept in the message, a web document.
-            location = None
-        _refuse_unusable_file_reference(command_line, "--message", location, MEDIA_FORM)
+        _refuse_unusable_file_reference(
+            command_line, "--message", _document_or_photo_of(media), MEDIA_FORM)
 
     if command.name == "iter_download" and bound.arguments.get("limit") == 0:
         raise CLIError(
