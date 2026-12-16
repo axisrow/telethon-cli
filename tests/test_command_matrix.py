@@ -1,6 +1,7 @@
 import argparse
 
 import pytest
+from telethon.tl import types
 
 from telethon_cli import runtime
 from telethon_cli.command_matrix import (
@@ -8,6 +9,7 @@ from telethon_cli.command_matrix import (
     NON_LIVE_MODES,
     PUBLIC_COMMAND_MATRIX,
 )
+from telethon_cli.errors import CLIError
 from telethon_cli.live_smoke import LIVE_HANDLER_KEYS, STATIC_LIVE_ARGS
 from telethon_cli.registry import discover_public_commands
 
@@ -61,6 +63,10 @@ class _MatrixClient:
     async def is_user_authorized(self):
         return True
 
+    async def get_me(self, input_peer=False):
+        # What `auth start` answers with: the account, a real one (issue #34).
+        return types.User(id=7, first_name="Matrix")
+
     def __getattr__(self, name):
         if name in runtime.NO_AUTO_CONNECT_METHODS:
             def _sync(*args, **kwargs):
@@ -111,6 +117,15 @@ def test_non_live_commands_have_mocked_runtime_coverage(monkeypatch, tmp_path, s
 
     monkeypatch.setattr(runtime, "TelegramClient", make_client)
 
+    if spec.method_name == "sign_up":
+        # Refused before a client exists while telethon refuses every sign-up
+        # (issue #35): exit code 2 is what the command does.
+        with pytest.raises(CLIError, match="cannot sign up"):
+            runtime.run_public_command(
+                _namespace(api_id=100, api_hash="hash"), _command(spec), [], {})
+        assert created_clients == []
+        return
+
     result = runtime.run_public_command(
         _namespace(api_id=100, api_hash="hash"),
         _command(spec),
@@ -118,6 +133,11 @@ def test_non_live_commands_have_mocked_runtime_coverage(monkeypatch, tmp_path, s
         {},
     )
 
-    assert result["name"] == spec.method_name
+    if spec.method_name == "start":
+        # `auth start` answers with the account the session is signed in as,
+        # not with the client telethon's method returns (issue #34).
+        assert (result["authorized"], result["signed_in"], result["user"].id) == (True, False, 7)
+    else:
+        assert result["name"] == spec.method_name
     assert len(created_clients) == 1
     assert created_clients[0].disconnected is True

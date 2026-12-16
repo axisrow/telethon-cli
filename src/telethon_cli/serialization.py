@@ -275,7 +275,6 @@ NOT_FROM_A_FLAG = {
     "email_code_callback": "a callable",
     "progress_callback": "a callable",
     "event": "a telethon.events builder",
-    "use_cache": "a class",
 }
 
 # What a flag carries where its parameter's annotation does not say (issue
@@ -330,12 +329,37 @@ def flag_hint(parameter, annotation, method=None):
         return "{}: only through $ref or $call in developer mode".format(NOT_FROM_A_FLAG[parameter])
     allowed = scalar_types(annotation)
     if allowed is None:
-        return None
-    if bool in allowed:
-        return "true or false"
-    if str in allowed:
-        return "text"
-    return "a number" if float in allowed else "an integer"
+        carries = None
+    elif bool in allowed:
+        carries = "true or false"
+    elif str in allowed:
+        carries = "text"
+    else:
+        carries = "a number" if float in allowed else "an integer"
+    note = NO_EFFECT_FLAGS.get(parameter)
+    if not note:
+        return carries
+    return "{}; {}".format(carries, note) if carries else note
+
+
+# Parameters telethon 1.46.0 keeps without using them, and the one it keeps
+# for itself (issue #35): `--help` says it next to what the flag carries, so
+# a dead flag is not taken for a working one. They stay commands' flags, for
+# the one-to-one coverage. tests/test_upstream_gaps.py holds each claim to
+# the installed telethon.
+NO_EFFECT_FLAGS = {
+    "aggressive": "telethon 1.46.0 does nothing with it",
+    "force_sms": "deprecated by telethon 1.46.0: the code is not sent as an SMS",
+    "as_album": "telethon 1.46.0 does nothing with it",
+    "allow_cache": "telethon 1.46.0 does nothing with it",
+    "use_cache": "telethon 1.46.0 does nothing with it, whatever is given",
+    "first_name": "for the sign-up, which telethon 1.46.0 refuses",
+    "last_name": "for the sign-up, which telethon 1.46.0 refuses",
+    "_retry_count": (
+        "internal: telethon's own count of a re-requested code, not a retry setting; "
+        "leave it out"
+    ),
+}
 
 
 def _carries_payload(value):

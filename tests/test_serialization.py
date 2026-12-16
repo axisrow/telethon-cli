@@ -328,7 +328,7 @@ def test_bytes_like_values_give_their_bytes():
 
 @pytest.mark.parametrize(
     "flag",
-    ["--callback", "--progress-callback", "--code-callback", "--email-code-callback", "--event", "--use-cache"],
+    ["--callback", "--progress-callback", "--code-callback", "--email-code-callback", "--event"],
 )
 def test_what_a_flag_cannot_carry_is_refused_as_text(flag):
     with pytest.raises(CLIError, match="which a flag cannot carry"):

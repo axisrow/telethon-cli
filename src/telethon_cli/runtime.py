@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import getpass
 import inspect
 from pathlib import Path
@@ -26,9 +27,13 @@ except ImportError:  # pragma: no cover - covered once bootstrap runs
     TLObject = TLRequest = None
 
 try:
-    from telethon.errors import SessionPasswordNeededError
+    from telethon.errors import (
+        PasswordHashInvalidError,
+        SessionPasswordNeededError,
+        UnauthorizedError,
+    )
 except ImportError:  # pragma: no cover - covered once bootstrap runs
-    SessionPasswordNeededError = None
+    PasswordHashInvalidError = SessionPasswordNeededError = UnauthorizedError = None
 
 try:
     import python_socks  # noqa: F401 - availability flag for the proxy feature
@@ -83,8 +88,10 @@ SIGN_IN_METHODS = frozenset({
 })
 
 # Commands that get a client the dispatcher connects but does not sign in:
-# they sign in themselves, or they answer about the connection itself.
-CONNECT_FIRST_METHODS = SIGN_IN_METHODS | frozenset({"is_connected"})
+# they sign in themselves, or they answer about the connection or the session
+# itself. A check that signed the session in first would answer about a state
+# it had just changed (issue #32).
+CONNECT_FIRST_METHODS = SIGN_IN_METHODS | frozenset({"is_connected", "is_user_authorized"})
 
 
 def _bind_arguments(signature, args, kwargs, label):
@@ -105,13 +112,56 @@ def _validate_call(target, args, kwargs, label):
     _bind_arguments(signature, args, kwargs, label)
 
 
+def sign_up_refused_upstream():
+    """Whether the installed telethon's ``sign_up`` refuses before it touches
+    the client: 1.46.0 raises for every call, since third-party applications
+    cannot sign up for Telegram. A build that signs up gets as far as the
+    client, and this answers ``False`` for it, so the refusal and the note
+    that read it retire by themselves (issue #35).
+
+    ``sign_up`` is a coroutine function: calling it builds the call and runs
+    nothing, and it is started here on a stand-in for the client, which has
+    no attribute a real sign-up could use. ponytail: a build that refuses
+    with something other than ``ValueError``, or after touching the client,
+    is not recognised; its refusal is telethon's own then."""
+    sign_up = getattr(telethon.TelegramClient, "sign_up", None)
+    if not inspect.iscoroutinefunction(sign_up):
+        return False
+    try:
+        call = sign_up(object(), "0", "name")
+    except TypeError:
+        return False  # a build whose sign-up takes other arguments
+    try:
+        call.send(None)
+    except ValueError:
+        return True
+    except Exception:
+        pass  # as far as the client: a build that signs up
+    finally:
+        call.close()
+    return False
+
+
+def edit_folder_unpack_refused_upstream():
+    """Whether the installed telethon lacks the request ``edit_folder
+    --unpack`` sends."""
+    return not hasattr(functions.folders, "DeleteFolderRequest")
+
+
 def _refuse_upstream_gap(method, kwargs):
-    """Refuses a method branch that needs a request the installed telethon
-    lacks, before any client exists. The check reads the installed build, so
-    it retires itself with a telethon that ships the request."""
+    """Refuses a method, or a method branch, that the installed telethon
+    cannot run, before any client exists. Each check reads the installed
+    build, so it retires itself with a telethon that can run it."""
+    if method == "sign_up" and sign_up_refused_upstream():
+        raise CLIError(
+            "`auth sign-up` cannot run with the installed telethon {}: `sign_up` refuses every "
+            "call, because third-party applications cannot sign up for Telegram (telethon "
+            "issue #4050). Create the account in an official Telegram app, then sign in with "
+            "`telethon-cli login`.".format(telethon.__version__)
+        )
     if method != "edit_folder" or kwargs.get("unpack") is None:
         return
-    if not hasattr(functions.folders, "DeleteFolderRequest"):
+    if edit_folder_unpack_refused_upstream():
         raise CLIError(
             "`dialogs edit-folder --unpack` cannot run with the installed telethon {}: "
             "`edit_folder` sends folders.DeleteFolderRequest, which this build lacks. "
@@ -298,6 +348,29 @@ def _prompt(label, *, secret=False):
     return sys.stdin.readline().strip()
 
 
+def _second_factor_password(namespace, password, command_line):
+    """The 2FA password of a login telethon stopped at
+    ``SessionPasswordNeededError``: the one the command was given, the
+    client's ``--2fa-password``, or a prompt where there is a terminal.
+    Without one the login stops here, with the next step and exit code 2;
+    the login code is never asked for again (issue #33). ``auth start`` asks
+    for it through the same step."""
+    if not password:
+        password = load_client_config(namespace).password
+    if not password:
+        if not sys.stdin.isatty():
+            raise CLIError(
+                "Two-step verification is on for this account: {} stopped at the 2FA password, "
+                "which was not given and cannot be asked for without a terminal. Finish the "
+                "login with `telethon-cli auth sign-in --password <2FA password>`."
+                .format(command_line)
+            )
+        password = _prompt("Telegram 2FA password: ", secret=True)
+    if not password:
+        raise CLIError("Telegram 2FA password is required")
+    return password
+
+
 async def _authorize_client(client, namespace):
     if await client.is_user_authorized():
         return client
@@ -322,16 +395,236 @@ async def _authorize_client(client, namespace):
     except Exception as exc:
         if SessionPasswordNeededError is None or not isinstance(exc, SessionPasswordNeededError):
             raise
-        password = load_client_config(namespace).password
-        if not password:
-            password = _prompt("Telegram 2FA password: ", secret=True)
-        if not password:
-            raise CLIError("Telegram 2FA password is required")
+        password = _second_factor_password(namespace, None, "`telethon-cli login`")
         await client.sign_in(password=password)
 
     if not await client.is_user_authorized():
         raise CLIError("Telegram login failed")
     return client
+
+
+def _email_code(email):
+    """The code Telegram sent to ``email``, read from the terminal. telethon
+    asks for it once Telegram answered that it was sent (issue #33)."""
+    code = _prompt("Confirmation code Telegram sent to {}: ".format(email))
+    if not code:
+        raise CLIError("The email confirmation code is required; nothing was confirmed")
+    return code
+
+
+def _reuse_note(bot_token, user=None):
+    """Said on stderr when a login was asked for and the session turned out to
+    be signed in already: the account was not changed (issue #34). The token
+    is never repeated, only whether the account is the bot it belongs to."""
+    account = "the account that is signed in already"
+    if user is not None:
+        name = telethon.utils.get_display_name(user)
+        account = "{} (id {})".format(name, user.id) if name else "id {}".format(user.id)
+    if not bot_token:
+        return "The session was signed in as {} already; nothing was signed in.".format(account)
+    if user is not None and str(bot_token).partition(":")[0] == str(user.id):
+        return "The session was signed in as this bot (id {}) already; the token was not used.".format(
+            user.id)
+    return (
+        "The session was signed in as {} already, so the token was not used and the account was "
+        "not changed. To sign in as the bot the token belongs to, use another --session or run "
+        "`telethon-cli logout` first.".format(account)
+    )
+
+
+def _refuse_incomplete_sign_in(command, args, kwargs):
+    """Before a client exists: an ``auth sign-in`` that telethon would refuse
+    on its own says here why, and what the next step is (issue #33)."""
+    signature = getattr(command, "signature", None)
+    if command.name != "sign_in" or signature is None:
+        return
+    # The signature is the method's, `self` first; the arguments are those of
+    # the call, so a positional one must not land on `self`.
+    parameters = list(signature.parameters.values())
+    if parameters and parameters[0].name == "self":
+        signature = signature.replace(parameters=parameters[1:])
+    try:
+        given = signature.bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        return  # a binding error: _validate_call reports it itself
+
+    if given.get("code") and not given.get("phone_code_hash"):
+        raise CLIError(
+            "`auth sign-in --code` needs `--phone-code-hash`, the `phone_code_hash` of "
+            "`auth send-code-request`: every command runs in its own process, so the hash "
+            "telethon keeps for the phone is gone by the next one. Nothing was sent:\n"
+            "  telethon-cli auth send-code-request --phone <phone> --output json\n"
+            "  telethon-cli auth sign-in --phone <phone> --code <code> "
+            "--phone-code-hash <phone_code_hash> --output json"
+        )
+    if given.get("code") and not given.get("phone"):
+        raise CLIError(
+            "`auth sign-in --code` needs `--phone` too, the number the code was sent to. "
+            "Nothing was sent."
+        )
+    if not (given.get("phone") or given.get("password") or given.get("bot_token")):
+        raise CLIError(
+            "`auth sign-in` signs in to an account that exists and needs one of: `--phone`, "
+            "to have Telegram send the code; `--phone` with `--code` and `--phone-code-hash`, "
+            "the code and the hash `auth send-code-request` answered; `--password`, the second "
+            "step of an account with 2FA; or `--bot-token`. Nothing was sent."
+        )
+
+
+def _refuse_unanswerable_email(command, kwargs):
+    """Before a client exists: ``auth edit-2fa --email`` cannot finish where
+    nothing can read the code Telegram sends to the new address (issue #33)."""
+    if (command.name == "edit_2fa" and kwargs.get("email")
+            and not callable(kwargs.get("email_code_callback")) and not sys.stdin.isatty()):
+        raise CLIError(
+            "`auth edit-2fa --email` changes the recovery address, and Telegram answers with a "
+            "code sent to that address, which `edit_2fa` asks a callback for "
+            "(`--email-code-callback`) and a flag cannot carry. Nothing was sent. To set the "
+            "password alone, leave `--email` out; to change the address too, run the command in "
+            "a terminal, where the CLI asks for the code."
+        )
+
+
+def _command_line(command):
+    """The command as it is typed, for a message: ``auth sign-in``."""
+    return "`{} {}`".format(command.group, command.cli_name)
+
+
+async def _call(namespace, client, command, method, args, kwargs):
+    """The command's method on ``client``, with what a one-shot CLI adds to
+    the commands that sign in or change the account's security (issues #32,
+    #33): the link of ``qr_login`` and the wait for its scan, the second
+    factor of a login, the code Telegram emails for ``edit_2fa``, and
+    telethon's argument errors as ``CLIError``."""
+    if (command.name == "edit_2fa" and kwargs.get("email")
+            and not callable(kwargs.get("email_code_callback"))):
+        # `_refuse_unanswerable_email` made sure there is a terminal to read it from.
+        kwargs = dict(kwargs, email_code_callback=lambda _length: _email_code(kwargs["email"]))
+    if command.name == "sign_in" and kwargs.get("bot_token"):
+        # telethon's sign_in answers with the account of a session that is
+        # signed in already, and does not use the token (issue #34).
+        signed_in_as = await client.get_me()
+        if signed_in_as is not None:
+            print(_reuse_note(kwargs["bot_token"], signed_in_as), file=sys.stderr)
+    try:
+        try:
+            result = await _maybe_await(method(*args, **kwargs))
+            if command.name == "qr_login" and callable(getattr(result, "wait", None)):
+                # `qr_login` only draws the code; the session is signed in when
+                # `wait` sees it scanned, so the command waits for that.
+                print(
+                    "Log in by opening this link, valid until {}: {}".format(
+                        result.expires, result.url),
+                    file=sys.stderr,
+                )
+                try:
+                    result = await _maybe_await(result.wait())
+                except asyncio.TimeoutError as exc:
+                    raise CLIError(
+                        "The login link expired before it was opened; run the command again"
+                    ) from exc
+        except SessionPasswordNeededError:
+            if command.name not in ("sign_in", "qr_login"):
+                raise
+            # The code was accepted, or the QR was scanned, and the account
+            # has 2FA: on with the password, inside the same handling.
+            result = await client.sign_in(password=_second_factor_password(
+                namespace, kwargs.get("password"), _command_line(command)))
+    except PasswordHashInvalidError as exc:
+        raise CLIError(
+            "Telegram rejected the 2FA password given to {}".format(_command_line(command))
+        ) from exc
+    except UnauthorizedError as exc:
+        if not getattr(namespace, "no_auto_login", False):
+            raise
+        raise CLIError(
+            "Telegram refused `{}` as it refuses a session that is not signed in ({}: {}). If "
+            "the session is not signed in, the command needs it to be: drop --no-auto-login, "
+            "and it signs in first."
+            .format(_command_line(command), type(exc).__name__, exc)
+        ) from exc
+    except TypeError as exc:
+        if not getattr(namespace, "no_auto_login", False):
+            raise
+        # e.g. `get-peer-id --peer me`: telethon asked for the account's own
+        # id, was refused, and could not cast the None it was left with.
+        raise CLIError(
+            "`{}` could not answer on the session as it is ({}: {}). If the session is not "
+            "signed in, that is why: drop --no-auto-login, and the command signs in first."
+            .format(_command_line(command), type(exc).__name__, exc)
+        ) from exc
+    except ValueError as exc:
+        if getattr(command, "group", None) != "auth":
+            raise
+        # telethon's own argument errors, e.g. `start` with a phone and a bot token
+        raise CLIError("{}: {}".format(_command_line(command), exc)) from exc
+    return result
+
+
+async def _auth_start(namespace, client, command, args, kwargs):
+    """``auth start``: telethon's own interactive sign-in, answering with the
+    account the session is signed in as (issue #34).
+
+    ``start`` returns the client and prints its dialogue and its "Signed in"
+    line to stdout, none of which is a result the CLI can output: here the
+    dialogue goes to stderr, and stdout keeps the one result. Wherever the
+    phone or the code is not given, telethon reads it with ``input()``: a
+    session that is not signed in is refused before any code is sent unless
+    what was given answers both, or there is a terminal to answer. A session
+    that is signed in already is left as it is: the result and a line on
+    stderr say that nothing was signed in."""
+    given = inspect.signature(client.start).bind(*args, **kwargs).arguments
+    reused = await client.is_user_authorized()
+    # A bot token needs neither; the phone as given is not asked for; the code
+    # comes from a callback instead of telethon's own prompt.
+    answered = given.get("bot_token") or (
+        "phone" in given and callable(given.get("code_callback")))
+    if not (reused or answered or sys.stdin.isatty()):
+        asked = [word for word, has in (
+            ("phone number", "phone" in given),
+            ("login code", callable(given.get("code_callback"))),
+        ) if not has]
+        raise CLIError(
+            "{} would read the {} from a terminal, and there is none: the session is not "
+            "signed in. No code was sent. Without a terminal, `auth start` signs in with "
+            "`--bot-token`, or with `--phone` and a `--code-callback` that reads the code "
+            "without a terminal. Or run it in a terminal, or sign in step by step: "
+            "`telethon-cli auth send-code-request --phone ...` and then `auth sign-in "
+            "--phone ... --code ... --phone-code-hash ...` (README, \"Signing in\")."
+            .format(_command_line(command), " and the ".join(asked))
+        )
+    if "password" not in given:
+        # telethon's own 2FA prompt reads stdin even where there is none; this
+        # one asks a terminal and, without one, names the next step.
+        kwargs = dict(kwargs, password=load_client_config(namespace).password or (
+            lambda: _second_factor_password(namespace, None, _command_line(command))))
+    try:
+        # telethon's dialogue and its "Signed in" line are not the result.
+        with contextlib.redirect_stdout(sys.stderr):
+            await client.start(*args, **kwargs)
+    except ValueError as exc:
+        # telethon's own argument errors, e.g. a phone and a bot token together
+        raise CLIError("{}: {}".format(_command_line(command), exc)) from exc
+    except EOFError:
+        # A prompt, or a callback of the user's, read an answer and stdin was empty.
+        raise CLIError(
+            "{} read an answer and stdin ended: nothing more was sent".format(
+                _command_line(command))
+        ) from None
+    except PasswordHashInvalidError as exc:
+        raise CLIError(
+            "Telegram rejected the 2FA password given to {}".format(_command_line(command))
+        ) from exc
+
+    user = await client.get_me()
+    if reused:
+        print(_reuse_note(given.get("bot_token"), user), file=sys.stderr)
+    return {
+        "authorized": True,
+        "signed_in": not reused,
+        "session": load_client_config(namespace).session,
+        "user": user,
+    }
 
 
 def _proxy_arg(proxy_spec):
@@ -406,8 +699,12 @@ async def _connected_client(namespace, **client_options):
 
 
 async def _authorized_client(namespace, *, allow_interactive_login=True, client_options=None):
+    """A client from ``create_client`` that is connected and, unless the
+    command was given ``--no-auto-login``, signed in. With the flag the
+    session is left as it is, so a command answers for it without changing
+    it (issue #32)."""
     client = await _connected_client(namespace, **(client_options or {}))
-    if await client.is_user_authorized():
+    if getattr(namespace, "no_auto_login", False) or await client.is_user_authorized():
         return client
 
     if not allow_interactive_login:
@@ -448,12 +745,18 @@ async def _bot_login(namespace, bot_token):
     """Signs in as a bot: its token is all Telegram asks for, no phone or code."""
     client = await _connected_client(namespace)
     try:
-        if not await client.is_user_authorized():
+        signed_in = not await client.is_user_authorized()
+        if signed_in:
             await client.sign_in(bot_token=bot_token)
         if not await client.is_user_authorized():
             raise CLIError("Bot login failed")
+        if not signed_in:
+            # The session belongs to another account already, or to this bot:
+            # it is kept, and the token is not used (issue #34).
+            print(_reuse_note(bot_token), file=sys.stderr)
         return {
             "authorized": True,
+            "signed_in": signed_in,
             "session": load_client_config(namespace).session,
         }
     finally:
@@ -673,8 +976,10 @@ async def _run_public_command_async(namespace, command, args, kwargs):
             # disconnect would only record an empty update state over the
             # session's real positions (issue #27). Say so instead.
             result = {"connected": False, "disconnected": False}
+        elif command.name == "start":
+            result = await _auth_start(namespace, client, command, args, kwargs)
         else:
-            result = await _maybe_await(method(*args, **kwargs))
+            result = await _call(namespace, client, command, method, args, kwargs)
         if proxy_url is not None:
             # The proxy now sits on a client that is about to be discarded, so
             # the command tries it: it connects through it and reports whether
@@ -687,19 +992,6 @@ async def _run_public_command_async(namespace, command, args, kwargs):
                     "Could not connect through {}: {}".format(mask_proxy(proxy_url), _describe(exc))
                 ) from exc
             return {"proxy": mask_proxy(proxy_url), "connected": bool(connected)}
-        if command.name == "qr_login" and callable(getattr(result, "wait", None)):
-            # `qr_login` only draws the code; the session is signed in when
-            # `wait` sees it scanned, so the command waits for that.
-            print(
-                "Log in by opening this link, valid until {}: {}".format(result.expires, result.url),
-                file=sys.stderr,
-            )
-            try:
-                result = await _maybe_await(result.wait())
-            except asyncio.TimeoutError as exc:
-                raise CLIError(
-                    "The login link expired before it was opened; run the command again"
-                ) from exc
         return result
     finally:
         await _disconnect(client)
@@ -865,6 +1157,9 @@ def run_public_command(namespace, command, args, kwargs):
         _bind_arguments(signature, args, kwargs, command.dotted_path)
     _refuse_upstream_gap(command.name, kwargs)
     _refuse_dropped_flags(command, args, kwargs)
+    # A sign-in step that lacks what it needs must not connect either (issue #33).
+    _refuse_incomplete_sign_in(command, args, kwargs)
+    _refuse_unanswerable_email(command, kwargs)
     _default_get_messages_limit(command, args, kwargs)
     _refuse_unusable_download_arguments(command, args, kwargs)
     return _run(_run_public_command_async(namespace, command, args, kwargs))
