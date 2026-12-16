@@ -369,17 +369,21 @@ of a flag is read as the parameter's type says:
   `uploads send-file --file 12345` is the path `12345`, not a number. To pass
   text with escapes, quote it as JSON: `--message '"line 1\nline 2"'`.
 - **Numbers are checked**: `--limit 10`, `--wait-time 0.5`. A value that is not
-  a number is refused with exit code `2` (`--limit must be a number, not
-  'abc'`), and an integer parameter takes an integer only. A count is whole
-  however Telethon annotates it: `--limit 1.5`, `NaN` and `Infinity` are
-  refused, because the request cannot carry them.
+  a number is refused with exit code `2` (`--wait-time must be a number, not
+  'abc'`), and an integer parameter takes an integer only (`--limit must be an
+  integer, not 'abc'`). A count is whole however Telethon annotates it:
+  `--limit 1.5`, `NaN` and `Infinity` are refused, because the request cannot
+  carry them.
 - **A list is a list**: `auth qr-login --ignored-ids '[7]'` takes a list of
   integers and `--ignored-ids 7` is refused. Where a method takes either,
   both are read (`messages get-messages --ids 5` and `--ids '[5, 6]'`).
 - **Booleans are `true` or `false`** (also `1` or `0`, in any case):
   `--link-preview false`. Anything else is refused. The one parameter
   Telethon does not annotate is read as a boolean too: `updates
-  set-receive-updates --receive-updates False` turns them off, like `false`.
+  set-receive-updates --receive-updates False` reads `False` as `false`, and
+  `--receive-updates maybe` is refused with `must be true or false`. The
+  command itself is refused in one run (see "Commands that cannot outlive one
+  run"): it would switch updates for a client that ends with the command.
 - **`null` means something or is refused.** A text parameter keeps the word
   (`--message null`, a file named `null`) unless its type is optional
   (`--parse-mode null` is no parse mode). A parameter that takes no text
