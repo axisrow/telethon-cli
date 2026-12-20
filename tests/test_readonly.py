@@ -76,6 +76,8 @@ def test_one_read_of_the_approved_chat_and_nothing_else_reaches_telegram(
         assert _ask(port, "GET", "/read?chat=me") == NOT_A_READ_OF_THE_APPROVED_CHAT
         assert _ask(port, "GET", "/read") == NOT_A_READ_OF_THE_APPROVED_CHAT
         assert _ask(port, "GET", READ + "&limit=100") == NOT_A_READ_OF_THE_APPROVED_CHAT
+        # The operation lives at one path: another one is unknown, whoever it asks for.
+        assert _ask(port, "GET", "/elsewhere" + READ) == UNKNOWN_OPERATION
         assert _ask(
             port, "POST", "/send", body={"chat": CHAT, "text": "synthetic"}) == UNKNOWN_OPERATION
         assert _ask(port, "POST", "/read", body={"chat": CHAT}) == UNKNOWN_OPERATION
