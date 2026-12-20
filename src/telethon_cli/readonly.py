@@ -16,9 +16,12 @@ is logged by the names of its exceptions alone (a message can quote the
 session's path or a proxy's credential).
 
 ponytail: one message per request and one request at a time (a
-single-threaded server, so the session file is never shared). A capped
-``limit``, and a gate that keeps its windows from one read to the next,
-are for when one message is not enough.
+single-threaded server, so the session file is never shared). A connection
+that sends nothing, or stops, is closed after ``_Handler.timeout`` seconds,
+so it cannot park the only thread; one that keeps sending a byte at a time
+can, and is for a proxy in front to hold back. A capped ``limit``, and a
+gate that keeps its windows from one read to the next, are for when one
+message is not enough.
 """
 import argparse
 import hmac
@@ -71,11 +74,18 @@ def read(method, target, authorization, chat, token):
 
 
 class _Handler(BaseHTTPRequestHandler):
+    # The server has one thread, so a connection that stops short of its
+    # request cannot be left waiting: after this many idle seconds the socket
+    # times out, and http.server logs it and closes the connection. What is
+    # bounded is the request read and the response write, not the Telegram
+    # read in between.
+    timeout = 10
+
     def __init__(self, request, client_address, server, chat, token):
         self.chat, self.token = chat, token
         super().__init__(request, client_address, server)
 
-    def do_GET(self):
+    def _dispatch(self):
         status, body = read(
             self.command, self.path, self.headers.get("Authorization"), self.chat, self.token)
         payload = json_line(body).encode("utf-8")
@@ -83,10 +93,19 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(payload)
+        if self.command != "HEAD":
+            self.wfile.write(payload)
 
-    # A send request by any of these meets the same gate and goes no further.
-    do_POST = do_PUT = do_PATCH = do_DELETE = do_GET
+    # The one operation answers to GET.
+    do_GET = _dispatch
+
+    def __getattr__(self, name):
+        # Every other method meets the same gate, HEAD and OPTIONS among them:
+        # left to http.server, it would answer with a 501 of its own before the
+        # token is read.
+        if name.startswith("do_"):
+            return self._dispatch
+        raise AttributeError(name)
 
 
 def serve(address):

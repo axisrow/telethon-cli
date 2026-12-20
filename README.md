@@ -1073,7 +1073,7 @@ Telegram:
 | Request | Answer |
 |---|---|
 | Without the token, or with another one | `401` `{"error": "unauthorized"}` |
-| Any other method or path, a send among them | `404` `{"error": "unknown operation"}` |
+| Any other method or path, a send among them; a `HEAD` gets the status and no body | `404` `{"error": "unknown operation"}` |
 | A chat that is not the approved one, no `chat` at all, or any other parameter, such as a `limit` | `403` `{"error": "only the approved chat is read, and nothing else is asked for"}` |
 
 The service never signs in and never sends. The read is the CLI's own
@@ -1101,6 +1101,9 @@ What is limited, or not done:
   each time, as it does for every CLI process: nothing is carried from one
   read to the next.
 - One message per request; there is no `limit`.
+- The service is single-threaded. A connection that sends nothing, or stops,
+  is closed after 10 seconds, but a client that keeps sending slowly, or a
+  slow answer from Telegram, holds the only thread meanwhile.
 - The Dokku files follow the platform's conventions and have not been
   verified by a deploy. Nothing is deployed and no session is signed in:
   deployment and sign-in need their own approval.
