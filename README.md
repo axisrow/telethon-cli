@@ -1034,6 +1034,77 @@ receive the updates. The CLI stores no callback, and no command reads one back.
 `registry public` carries the same note on each of these commands, as a `note`
 field.
 
+## Read-only service
+
+`python -m telethon_cli.readonly` is not a command of the CLI but a small HTTP
+service beside it, prepared for a dedicated Dokku app (issue #70). It exposes
+one operation and nothing else: the latest message of one approved chat, to a
+caller that presents the service's token.
+
+| Variable | What it is |
+|---|---|
+| `TELETHON_CLI_READ_TOKEN` | The token callers present as `Authorization: Bearer <token>`. Any long random string. |
+| `TELETHON_CLI_READ_CHAT` | The id of the one chat that may be read, as an integer. |
+| `TG_API_ID`, `TG_API_HASH`, `TG_SESSION` | The account and its session, read like any command's. |
+| `PORT` | The port to listen on; `5000` unless set. |
+
+Without the token, or without the chat id, the service does not start: it
+prints the reason and exits with code `2`, because then everyone could read
+the chat.
+
+The operation is a `GET`:
+
+```bash
+curl -s -H "Authorization: Bearer $TELETHON_CLI_READ_TOKEN" \
+  "http://127.0.0.1:5000/read?chat=-100000001234"
+```
+
+```json
+{"messages": [{"_": "Message", "id": 5000, "peer_id": {"_": "PeerChannel", "channel_id": 1234}, "date": "2026-12-01 00:00:00+00:00", "message": "synthetic", "out": false}]}
+```
+
+A message is the dictionary that `messages get-messages --output json` gives
+of it; the one above is abridged. The chat id in the request has to be the one
+the service was configured with.
+
+Every other request is refused before a client exists, so nothing reaches
+Telegram:
+
+| Request | Answer |
+|---|---|
+| Without the token, or with another one | `401` `{"error": "unauthorized"}` |
+| Any other method or path, a send among them | `404` `{"error": "unknown operation"}` |
+| A chat that is not the approved one, no `chat` at all, or any other parameter, such as a `limit` | `403` `{"error": "only the approved chat is read, and nothing else is asked for"}` |
+
+The service never signs in and never sends. The read is the CLI's own
+`messages get-messages` with a limit of 1, run with the session as it is: the
+client comes from the same `create_client` as every command's, with the
+Floodgate in front of it, and a session that is not signed in is refused by
+Telegram. The owner of the account signs in separately. A read that fails —
+a session that is not signed in, a chat Telegram refuses, a wait the
+Floodgate will not sleep through — answers `503` `{"error": "read failed"}`.
+The log then carries the request line and the names of the exceptions
+involved, nothing more: an answer is what was read or a fixed error, and the
+service writes no session path, API hash or token to either.
+
+`Dockerfile` and `app.json` describe the dedicated Dokku app,
+`telethon-cli-readonly`. Only the package is copied into the image, so
+neither a checkout's `.env` nor a session can end up in it; the session lives
+outside the image, at `TG_SESSION` on a storage mount
+(`/var/lib/telethon-cli/session` in `app.json`); and the app has no scheduled
+jobs.
+
+What is limited, or not done:
+
+- The container runs as root: the image sets no `USER`.
+- The Floodgate is in front of every read, but it starts with empty windows
+  each time, as it does for every CLI process: nothing is carried from one
+  read to the next.
+- One message per request; there is no `limit`.
+- The Dokku files follow the platform's conventions and have not been
+  verified by a deploy. Nothing is deployed and no session is signed in:
+  deployment and sign-in need their own approval.
+
 ## Release Process
 
 Build and validate release artifacts locally before uploading:
