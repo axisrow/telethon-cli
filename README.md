@@ -1046,11 +1046,12 @@ caller that presents the service's token.
 | `TELETHON_CLI_READ_TOKEN` | The token callers present as `Authorization: Bearer <token>`. Any long random string. |
 | `TELETHON_CLI_READ_CHAT` | The id of the one chat that may be read, as an integer. |
 | `TG_API_ID`, `TG_API_HASH`, `TG_SESSION` | The account and its session, read like any command's. |
-| `PORT` | The port to listen on; `5000` unless set. |
+| `PORT` | The port to listen on, a number from 1 to 65535; `5000` unless set. |
 
 Without the token, or without the chat id, the service does not start: it
 prints the reason and exits with code `2`, because then everyone could read
-the chat.
+the chat. A `PORT` that is not a port number, from 1 to 65535, ends the same
+way.
 
 The operation is a `GET`:
 
@@ -1085,11 +1086,15 @@ a session that is not signed in, a chat Telegram refuses, a wait the
 Floodgate will not sleep through — answers `503` `{"error": "read failed"}`.
 The log then carries the request line and the names of the exceptions
 involved, nothing more: an answer is what was read or a fixed error, and the
-service writes no session path, API hash or token to either.
+service writes no session path, API hash or token to either. A reader that
+goes away before its answer is logged the same way, by the name of the error
+and with no traceback.
 
 `Dockerfile` and `app.json` describe the dedicated Dokku app,
 `telethon-cli-readonly`. Only the package is copied into the image, so
-neither a checkout's `.env` nor a session can end up in it; the session lives
+neither a checkout's `.env` nor a session can end up in it, and
+`.dockerignore` keeps credentials, sessions and working files out of the
+build context; the session lives
 outside the image, at `TG_SESSION` on a storage mount
 (`/var/lib/telethon-cli/session` in `app.json`); and the app has no scheduled
 jobs.

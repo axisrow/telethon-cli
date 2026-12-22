@@ -38,6 +38,7 @@ from .serialization import json_line
 
 ENV_CHAT = "TELETHON_CLI_READ_CHAT"
 ENV_TOKEN = "TELETHON_CLI_READ_TOKEN"
+ENV_PORT = "PORT"
 PATH = "/read"
 
 _COMMAND = next(
@@ -54,7 +55,7 @@ def read(method, target, authorization, chat, token):
     with its query) as they came, the ``Authorization`` header or ``None``,
     and the service's own ``chat`` and ``token``."""
     if not token or not hmac.compare_digest(
-            (authorization or "").encode(), "Bearer {}".format(token).encode()):
+            (authorization or "").encode(), f"Bearer {token}".encode()):
         return 401, {"error": "unauthorized"}
     path, _, query = target.partition("?")
     if method != "GET" or path != PATH:
@@ -64,11 +65,14 @@ def read(method, target, authorization, chat, token):
         return 403, {"error": "only the approved chat is read, and nothing else is asked for"}
     try:
         messages = run_public_command(_NAMESPACE, _COMMAND, [], {"entity": chat, "limit": 1})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
+        # Deliberately blind: whatever the read raises, the caller gets the
+        # fixed error and the log names alone. A narrower catch would let a
+        # message that quotes the session's path or a proxy's credential be
+        # traced to stderr by the server instead.
         cause = exc.__cause__
-        print("Read failed: {} caused by {}".format(
-            type(exc).__name__, type(cause).__name__ if cause is not None else "nothing"),
-            file=sys.stderr)
+        raised = type(cause).__name__ if cause is not None else "nothing"
+        print(f"Read failed: {type(exc).__name__} caused by {raised}", file=sys.stderr)
         return 503, {"error": "read failed"}
     return 200, {"messages": messages}
 
@@ -89,12 +93,18 @@ class _Handler(BaseHTTPRequestHandler):
         status, body = read(
             self.command, self.path, self.headers.get("Authorization"), self.chat, self.token)
         payload = json_line(body).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(payload)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+        except ConnectionError as exc:
+            # The reader went away while the read was in flight. Said like a
+            # failed read, by the name of the error alone; left alone, the
+            # server would print a traceback.
+            self.log_error("%s", type(exc).__name__)
 
     # The one operation answers to GET.
     do_GET = _dispatch
@@ -115,22 +125,36 @@ def serve(address):
     chat, token = os.environ.get(ENV_CHAT), os.environ.get(ENV_TOKEN)
     if not token:
         raise CLIError(
-            "{} is not set: the read interface does not start without it, since everyone "
-            "could read the chat then.".format(ENV_TOKEN))
+            f"{ENV_TOKEN} is not set: the read interface does not start without it, since "
+            "everyone could read the chat then.")
     try:
         chat = int(chat or "")
     except ValueError:
         raise CLIError(
-            "{} must be the id of the one approved chat, as an integer.".format(ENV_CHAT)) from None
+            f"{ENV_CHAT} must be the id of the one approved chat, as an integer.") from None
     return HTTPServer(address, partial(_Handler, chat=chat, token=token))
+
+
+def _port():
+    """The port to listen on: ``PORT``, as the platform hands it over, 5000
+    unless it does. Anything that is not a port is refused before anything
+    listens."""
+    try:
+        port = int(os.environ.get(ENV_PORT, "5000"))
+    except ValueError:
+        port = 0
+    if not 0 < port <= 65535:
+        raise CLIError(f"{ENV_PORT} must be a number from 1 to 65535, the port to listen on.")
+    return port
 
 
 def main():
     """``python -m telethon_cli.readonly``: the interface on ``PORT``, 5000
-    unless the platform hands over another."""
+    unless the platform hands over another. Where the service is not
+    configured, nothing listens and the exit code is 2."""
     os.umask(0o077)  # the session file is the service's alone
     try:
-        server = serve(("", int(os.environ.get("PORT", "5000"))))
+        server = serve(("", _port()))
     except CLIError as exc:
         print(str(exc), file=sys.stderr)
         return 2

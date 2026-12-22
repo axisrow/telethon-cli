@@ -1,0 +1,27 @@
+# What has to stay private, and what is only working material, stays out of
+# the build context wherever it lies in a checkout: the credentials, the
+# session the CLI writes under any name it is given (with its journal and
+# its WAL), and what git ignores besides. tests/test_readonly.py holds this
+# file to .gitignore.
+**/.env
+**/*.env
+**/.telethon-cli
+**/*.session*
+**/.git
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.coverage
+**/.hypothesis
+**/.tox
+**/.nox
+**/.venv
+**/venv
+**/env
+**/build
+**/dist
+**/*.egg-info
+**/.DS_Store
+**/._*
