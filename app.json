@@ -1,0 +1,23 @@
+{
+  "name": "telethon-cli-readonly",
+  "description": "Read-only Telethon CLI pilot (issue #70): one approved chat, one read operation, no scheduled jobs. Deployment and sign-in need their own approval.",
+  "env": {
+    "TG_API_ID": {
+      "description": "Telegram API id of the account that reads",
+      "required": true
+    },
+    "TG_API_HASH": {
+      "description": "Telegram API hash of that account; set with dokku config:set, never in source",
+      "required": true
+    },
+    "TG_SESSION": "/var/lib/telethon-cli/session",
+    "TELETHON_CLI_READ_CHAT": {
+      "description": "The id of the one chat that may be read",
+      "required": true
+    },
+    "TELETHON_CLI_READ_TOKEN": {
+      "description": "The token callers present as `Authorization: Bearer <token>`; set with dokku config:set, never in source",
+      "required": true
+    }
+  }
+}
